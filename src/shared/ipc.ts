@@ -27,7 +27,8 @@ import type {
   RoutingRuleDTO,
   RoutingRuleInput,
   SecurityStatus,
-  StreamEvent
+  StreamEvent,
+  UpdateStatusDTO
 } from './types'
 
 export interface ActivityEntry {
@@ -180,6 +181,10 @@ export interface IpcInvokeMap {
   'comparison:selectPreferred': { req: { runId: string; resultId: string | null }; res: ComparisonRunDTO }
   'comparison:continueInChat': { req: { runId: string; resultId: string }; res: ConversationDetailDTO }
 
+  /* GitHub Release Updates (Unknownio/Lokos) */
+  'updates:status': { req: void; res: UpdateStatusDTO }
+  'updates:check': { req: void; res: UpdateStatusDTO }
+
   'activity:recent': { req: { limit: number }; res: ActivityEntry[] }
 }
 
@@ -206,6 +211,7 @@ export interface IpcEventMap {
   }
   'ollama:pullProgress': { requestId: string; progress: OllamaPullProgress }
   'providers:changed': void
+  'updates:changed': UpdateStatusDTO
 }
 
 export type IpcEventName = keyof IpcEventMap
@@ -272,6 +278,8 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'comparison:cancelTarget',
   'comparison:selectPreferred',
   'comparison:continueInChat',
+  'updates:status',
+  'updates:check',
   'activity:recent'
 ]
 
@@ -280,5 +288,6 @@ export const IPC_EVENTS: IpcEventName[] = [
   'chat:conversationStream',
   'comparison:stream',
   'ollama:pullProgress',
-  'providers:changed'
+  'providers:changed',
+  'updates:changed'
 ]

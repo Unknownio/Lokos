@@ -122,7 +122,8 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
       routerMaxRetries: z.number().int().min(0).max(3).optional(),
       routerRetryDelayMs: z.number().int().min(100).max(10_000).optional(),
       routerMaxCostUsd: z.number().min(0).max(1000).nullable().optional(),
-      routerMaxLatencyMs: z.number().int().min(500).max(3_600_000).nullable().optional()
+      routerMaxLatencyMs: z.number().int().min(500).max(3_600_000).nullable().optional(),
+      checkUpdatesOnStartup: z.boolean().optional()
     })
     .strict(),
 
@@ -293,6 +294,10 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
   'comparison:continueInChat': z
     .object({ runId: uuid, resultId: uuid })
     .strict(),
+
+  /* GitHub Release Updates (Unknownio/Lokos) */
+  'updates:status': none,
+  'updates:check': none,
 
   'activity:recent': z.object({ limit: z.number().int().min(1).max(200) }).strict()
 }

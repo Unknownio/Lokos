@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import {
   Archive,
+  ArrowUpCircle,
   BarChart3,
   BookOpen,
   Bot,
@@ -10,6 +11,7 @@ import {
   Cpu,
   Download,
   Edit3,
+  ExternalLink,
   FileText,
   MessageSquare,
   MessageSquarePlus,
@@ -96,8 +98,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   const openConversation = useAppStore((s) => s.openConversation)
   const updateConversation = useAppStore((s) => s.updateConversation)
   const deleteConversation = useAppStore((s) => s.deleteConversation)
+  const updateStatus = useAppStore((s) => s.updateStatus)
   const toasts = useAppStore((s) => s.toasts)
   const dismissToast = useAppStore((s) => s.dismissToast)
+
+  const [updateModalOpen, setUpdateModalOpen] = useState(false)
 
   // Expandable sidebar groups
   const [workspacesOpen, setWorkspacesOpen] = useState(true)
@@ -641,6 +646,20 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           {/* Right: Searchable Model Selector + Status + Workspace Controls */}
           <div className="titlebar-no-drag flex shrink-0 items-center gap-1.5">
+            {updateStatus.state === 'update-available' && updateStatus.latestVersion && (
+              <button
+                type="button"
+                onClick={() => setUpdateModalOpen(true)}
+                title={`Lokos v${updateStatus.latestVersion} is available on Unknownio/Lokos`}
+                className="cursor-pointer"
+              >
+                <Badge tone="accent" className="hover:opacity-90">
+                  <ArrowUpCircle className="h-3 w-3" />
+                  Update v{updateStatus.latestVersion}
+                </Badge>
+              </button>
+            )}
+
             <ModelSelector
               value={chatTarget}
               onChange={setChatTarget}
@@ -751,6 +770,56 @@ export function AppShell({ children }: { children: ReactNode }) {
         open={searchPaletteOpen}
         onClose={() => setSearchPaletteOpen(false)}
       />
+
+      {/* GitHub Update Available Modal */}
+      <Modal
+        open={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
+        title={`Update Available — Lokos v${updateStatus.latestVersion ?? ''}`}
+        subtitle={`Current version: v${updateStatus.currentVersion} · Source: github.com/Unknownio/Lokos`}
+        width="lg"
+        footer={
+          <>
+            <Button size="sm" variant="ghost" onClick={() => setUpdateModalOpen(false)}>
+              Later
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                void ipcInvoke('app:openExternal', { url: updateStatus.releaseUrl })
+                setUpdateModalOpen(false)
+              }}
+            >
+              Download on GitHub
+              <ExternalLink className="h-3.5 w-3.5" />
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-[12.5px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
+            <span className="font-medium text-[var(--fg-primary)]">
+              {updateStatus.releaseName ?? `v${updateStatus.latestVersion}`}
+            </span>
+            {updateStatus.publishedAt && (
+              <span className="font-mono text-[11px] text-[var(--fg-muted)]">
+                Published {updateStatus.publishedAt.slice(0, 10)}
+              </span>
+            )}
+          </div>
+
+          {updateStatus.releaseNotes ? (
+            <div className="max-h-72 overflow-y-auto rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-code)] p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--fg-secondary)]">
+              {updateStatus.releaseNotes}
+            </div>
+          ) : (
+            <p className="text-[12px] text-[var(--fg-muted)]">
+              A newer release is available on the official Unknownio/Lokos GitHub repository.
+            </p>
+          )}
+        </div>
+      </Modal>
 
       {/* Minimal Toast Stack */}
       {toasts.length > 0 && (

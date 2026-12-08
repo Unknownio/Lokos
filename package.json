@@ -55,9 +55,21 @@
   },
   "productName": "Lokos",
   "author": "Lokos",
+  "homepage": "https://github.com/Unknownio/Lokos",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Unknownio/Lokos.git"
+  },
   "build": {
     "appId": "app.lokos.desktop",
     "productName": "Lokos",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Unknownio",
+        "repo": "Lokos"
+      }
+    ],
     "directories": {
       "buildResources": "build",
       "output": "release"

@@ -2,8 +2,11 @@ import { PROVIDER_CATALOG } from '@shared/provider-catalog'
 import type { RouterLocalityPreference } from '@shared/types'
 import clsx from 'clsx'
 import {
+  ArrowUpCircle,
+  CheckCircle2,
   Cpu,
   Database,
+  ExternalLink,
   FolderOpen,
   Globe,
   Palette,
@@ -28,7 +31,8 @@ import {
   Select,
   StatusDot,
   Switch,
-  Textarea
+  Textarea,
+  formatRelativeTime
 } from '../components/ui'
 import { ipcInvoke } from '../lib/ipc-client'
 import { useAppStore } from '../store/app-store'
@@ -53,7 +57,7 @@ const CATEGORIES: {
     id: 'general',
     label: 'General',
     icon: Settings,
-    keywords: 'default model provider startup version language general'
+    keywords: 'default model provider startup version update updates github release language general'
   },
   {
     id: 'appearance',
@@ -141,6 +145,8 @@ export function SettingsView() {
   const clearMemory = useAppStore((s) => s.clearMemory)
   const exportPrompts = useAppStore((s) => s.exportPrompts)
   const deleteConversation = useAppStore((s) => s.deleteConversation)
+  const updateStatus = useAppStore((s) => s.updateStatus)
+  const checkForUpdates = useAppStore((s) => s.checkForUpdates)
   const setSection = useAppStore((s) => s.setSection)
   const pushToast = useAppStore((s) => s.pushToast)
 
@@ -331,12 +337,78 @@ export function SettingsView() {
                 </SettingRow>
 
                 <SettingRow
-                  title="Application Version"
-                  description="Desktop runtime and active operating system target."
+                  title="Application Version & Updates"
+                  description={
+                    updateStatus.message
+                      ? `${updateStatus.message}${updateStatus.checkedAt ? ` (checked ${formatRelativeTime(updateStatus.checkedAt)})` : ''}`
+                      : 'Checks official releases from github.com/Unknownio/Lokos.'
+                  }
                 >
-                  <span className="font-mono text-[12px] text-[var(--fg-secondary)]">
-                    Lokos v{appInfo?.version ?? '0.3.0'} ({appInfo?.platform ?? 'desktop'})
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[12px] text-[var(--fg-secondary)]">
+                      v{appInfo?.version ?? updateStatus.currentVersion}
+                    </span>
+
+                    {updateStatus.state === 'up-to-date' && (
+                      <Badge tone="ok">
+                        <CheckCircle2 className="h-2.75 w-2.75" />
+                        Up to date
+                      </Badge>
+                    )}
+
+                    {updateStatus.state === 'update-available' && updateStatus.latestVersion && (
+                      <Button
+                        size="xs"
+                        variant="primary"
+                        onClick={() =>
+                          void ipcInvoke('app:openExternal', { url: updateStatus.releaseUrl })
+                        }
+                      >
+                        <ArrowUpCircle className="h-3 w-3" />
+                        Download v{updateStatus.latestVersion}
+                        <ExternalLink className="h-2.75 w-2.75" />
+                      </Button>
+                    )}
+
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      disabled={updateStatus.state === 'checking'}
+                      onClick={() => void checkForUpdates(true)}
+                    >
+                      <RefreshCw
+                        className={clsx(
+                          'h-3 w-3',
+                          updateStatus.state === 'checking' && 'animate-spin'
+                        )}
+                      />
+                      {updateStatus.state === 'checking' ? 'Checking…' : 'Check for Updates'}
+                    </Button>
+
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() =>
+                        void ipcInvoke('app:openExternal', { url: updateStatus.repoUrl })
+                      }
+                    >
+                      GitHub
+                      <ExternalLink className="h-2.75 w-2.75" />
+                    </Button>
+                  </div>
+                </SettingRow>
+
+                <SettingRow
+                  title="Automatic Update Checks on Startup"
+                  description="Query Unknownio/Lokos on startup to notify you when a new release is published. Automatically skipped whenever Strict Local-Only Mode is active."
+                >
+                  <Switch
+                    checked={settings.checkUpdatesOnStartup}
+                    onChange={(checkUpdatesOnStartup) =>
+                      void updateSettings({ checkUpdatesOnStartup })
+                    }
+                    label="Check for updates on startup"
+                  />
                 </SettingRow>
               </div>
             </section>

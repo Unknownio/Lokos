@@ -17,6 +17,7 @@ export function App() {
   const bootstrap = useAppStore((s) => s.bootstrap)
   const handleStreamEvent = useAppStore((s) => s.handleStreamEvent)
   const handleComparisonStream = useAppStore((s) => s.handleComparisonStream)
+  const setUpdateStatus = useAppStore((s) => s.setUpdateStatus)
 
   useEffect(() => {
     void bootstrap()
@@ -29,11 +30,15 @@ export function App() {
     const offCompare = ipcOn('comparison:stream', (payload) => {
       handleComparisonStream(payload)
     })
+    const offUpdates = ipcOn('updates:changed', (status) => {
+      setUpdateStatus(status)
+    })
     return () => {
       offChat()
       offCompare()
+      offUpdates()
     }
-  }, [handleStreamEvent, handleComparisonStream])
+  }, [handleStreamEvent, handleComparisonStream, setUpdateStatus])
 
   if (!ready) {
     return (

@@ -27,7 +27,8 @@ import type {
   RoutingRuleDTO,
   RoutingRuleInput,
   SecurityStatus,
-  StreamEvent
+  StreamEvent,
+  UpdateStatusDTO
 } from '@shared/types'
 import { ipcInvoke } from '../lib/ipc-client'
 
@@ -124,6 +125,7 @@ interface AppState {
   sidebarCollapsed: boolean
   contextPanelOpen: boolean
   searchPaletteOpen: boolean
+  updateStatus: UpdateStatusDTO
   toasts: ToastItem[]
 
   setSection: (s: NavSection) => void
@@ -134,6 +136,8 @@ interface AppState {
   toggleContextPanel: (force?: boolean) => void
   setSearchPaletteOpen: (open: boolean) => void
   beginBlankChat: () => void
+  setUpdateStatus: (status: UpdateStatusDTO) => void
+  checkForUpdates: (notify?: boolean) => Promise<UpdateStatusDTO>
   pushToast: (kind: ToastItem['kind'], message: string) => void
   dismissToast: (id: string) => void
 
@@ -280,7 +284,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     routerMaxRetries: 1,
     routerRetryDelayMs: 800,
     routerMaxCostUsd: null,
-    routerMaxLatencyMs: null
+    routerMaxLatencyMs: null,
+    checkUpdatesOnStartup: true
   },
   providers: [],
   modelsByConfig: {},
@@ -304,6 +309,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   sidebarCollapsed: false,
   contextPanelOpen: false,
   searchPaletteOpen: false,
+  updateStatus: {
+    state: 'idle',
+    currentVersion: '0.3.0',
+    latestVersion: null,
+    releaseName: null,
+    releaseNotes: null,
+    releaseUrl: 'https://github.com/Unknownio/Lokos/releases',
+    repoUrl: 'https://github.com/Unknownio/Lokos',
+    publishedAt: null,
+    checkedAt: null,
+    message: null
+  },
   toasts: [],
 
   setSection(s) {
@@ -347,6 +364,25 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ activeConversation: null, section: 'chat' })
   },
 
+  setUpdateStatus(status) {
+    set({ updateStatus: status })
+  },
+
+  async checkForUpdates(notify = true) {
+    const status = await ipcInvoke('updates:check')
+    set({ updateStatus: status })
+    if (notify) {
+      if (status.state === 'update-available') {
+        get().pushToast('info', status.message ?? `Update v${status.latestVersion} is available!`)
+      } else if (status.state === 'up-to-date' || status.state === 'no-releases') {
+        get().pushToast('ok', status.message ?? 'Lokos is up to date.')
+      } else if (status.state === 'error' && status.message) {
+        get().pushToast('error', status.message)
+      }
+    }
+    return status
+  },
+
   pushToast(kind, message) {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     set((st) => ({ toasts: [...st.toasts.slice(-4), { id, kind, message }] }))
@@ -371,7 +407,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         conversations,
         routingRules,
         comparisonRuns,
-        activity
+        activity,
+        updateStatus
       ] = await Promise.all([
         ipcInvoke('app:info'),
         ipcInvoke('app:securityStatus'),
@@ -384,7 +421,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         ipcInvoke('conversations:list', {}),
         ipcInvoke('router:rules:list'),
         ipcInvoke('comparison:list', { limit: 30 }),
-        ipcInvoke('activity:recent', { limit: 40 })
+        ipcInvoke('activity:recent', { limit: 40 }),
+        ipcInvoke('updates:status')
       ])
       applyThemeToDom(settings.theme)
       const cachedEntries = await Promise.all(
@@ -439,6 +477,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         comparisonRuns,
         selectedComparisonRun: comparisonRuns[0] ?? null,
         activity,
+        updateStatus,
         selectedProviderId: providers[0]?.id ?? null
       })
     } catch (e) {

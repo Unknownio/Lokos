@@ -448,6 +448,29 @@ export interface AppSettings {
   routerRetryDelayMs: number
   routerMaxCostUsd: number | null
   routerMaxLatencyMs: number | null
+  /** Automatically check Unknownio/Lokos GitHub releases on startup (skipped in Local-only mode). */
+  checkUpdatesOnStartup: boolean
+}
+
+export type UpdateCheckState =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'update-available'
+  | 'no-releases'
+  | 'error'
+
+export interface UpdateStatusDTO {
+  state: UpdateCheckState
+  currentVersion: string
+  latestVersion: string | null
+  releaseName: string | null
+  releaseNotes: string | null
+  releaseUrl: string
+  repoUrl: string
+  publishedAt: string | null
+  checkedAt: number | null
+  message: string | null
 }
 
 export interface SecurityStatus {

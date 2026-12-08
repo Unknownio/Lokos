@@ -18,7 +18,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   routerMaxRetries: 1,
   routerRetryDelayMs: 800,
   routerMaxCostUsd: null,
-  routerMaxLatencyMs: null
+  routerMaxLatencyMs: null,
+  checkUpdatesOnStartup: true
 }
 
 function isCompatibleValue(key: keyof AppSettings, val: unknown): boolean {
@@ -37,6 +38,7 @@ function isCompatibleValue(key: keyof AppSettings, val: unknown): boolean {
     case 'globalSystemPromptEnabled':
     case 'memoryEnabled':
     case 'routerEnableFallback':
+    case 'checkUpdatesOnStartup':
       return typeof val === 'boolean'
     case 'globalSystemPrompt':
       return typeof val === 'string'

@@ -16,6 +16,7 @@ import { PromptService } from './services/prompt-service'
 import { ProviderService } from './services/provider-service'
 import { RouterService } from './services/router-service'
 import { SettingsService } from './services/settings-service'
+import { UpdateService } from './services/update-service'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
@@ -158,6 +159,12 @@ app.whenReady().then(() => {
     router
   )
   const comparison = new ComparisonService(db, providers, registry, conversations)
+  const updates = new UpdateService(appVersion(), http, settings, createLogger('updates'))
+  updates.onChange((status) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      sendEvent(win.webContents, 'updates:changed', status)
+    }
+  })
 
   settings.onChange((next, prev) => {
     if (next.localOnlyMode !== prev.localOnlyMode || next.allowLanEndpoints !== prev.allowLanEndpoints) {
@@ -299,12 +306,22 @@ app.whenReady().then(() => {
     'comparison:continueInChat': ({ runId, resultId }) =>
       comparison.continueInChat(runId, resultId),
 
+    /* GitHub Release Updates (Unknownio/Lokos) */
+    'updates:status': () => updates.getStatus(),
+    'updates:check': () => updates.checkForUpdates(),
+
     'activity:recent': ({ limit }) => activity.recent(limit)
   }
   registerIpc(handlers, isTrustedUrl, createLogger('ipc'))
 
   mainWindow = createWindow()
-  if (process.env.LOKOS_SMOKE_SCREENSHOT) runSmokeScreenshot(mainWindow, process.env.LOKOS_SMOKE_SCREENSHOT)
+  if (process.env.LOKOS_SMOKE_SCREENSHOT) {
+    runSmokeScreenshot(mainWindow, process.env.LOKOS_SMOKE_SCREENSHOT)
+  } else {
+    setTimeout(() => {
+      void updates.checkOnStartupIfAllowed()
+    }, 2500)
+  }
 
   app.on('second-instance', () => {
     if (mainWindow) {
