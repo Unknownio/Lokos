@@ -1,0 +1,886 @@
+import type { MessageAttachmentInput, MessageDTO } from '@shared/types'
+import clsx from 'clsx'
+import {
+  AlertTriangle,
+  ArrowUp,
+  BookOpen,
+  Check,
+  Cloud,
+  Copy,
+  Edit3,
+  FileCode2,
+  HardDrive,
+  Paperclip,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Star,
+  X
+} from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { MarkdownMessage } from '../components/MarkdownMessage'
+import { ModelSelector } from '../components/ModelSelector'
+import {
+  Badge,
+  Button,
+  IconButton,
+  ProviderGlyph,
+  Spinner,
+  formatRelativeTime
+} from '../components/ui'
+import { useAppStore } from '../store/app-store'
+import { RoutingDecisionInspector } from './ComparisonView'
+
+const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+async function readPickedFile(file: File): Promise<MessageAttachmentInput> {
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error(`“${file.name}” exceeds the 10 MB attachment limit.`)
+  }
+  if (IMAGE_MIMES.has(file.type)) {
+    const dataBase64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => {
+        const res = String(reader.result ?? '')
+        const comma = res.indexOf(',')
+        resolve(comma >= 0 ? res.slice(comma + 1) : res)
+      }
+      reader.onerror = () => reject(new Error(`Could not read image ${file.name}`))
+      reader.readAsDataURL(file)
+    })
+    return {
+      name: file.name,
+      mimeType: file.type,
+      kind: 'image',
+      sizeBytes: file.size,
+      data: dataBase64
+    }
+  }
+
+  const text = await file.text()
+  if (text.includes('\u0000')) {
+    throw new Error(
+      `“${file.name}” appears to be a binary file. Attach images or text/code files (PDF/DOCX extraction arrives in Phase 5 Documents).`
+    )
+  }
+  return {
+    name: file.name,
+    mimeType: file.type || 'text/plain',
+    kind: 'text',
+    sizeBytes: file.size,
+    data: text
+  }
+}
+
+const STARTER_PROMPTS = [
+  {
+    title: 'Design modular architecture',
+    prompt: 'Design a clean, strongly typed event-driven state machine in TypeScript with edge-case tests.'
+  },
+  {
+    title: 'Audit security boundary',
+    prompt: 'List the highest-priority SSRF and IPC security invariants to verify in an Electron desktop app.'
+  },
+  {
+    title: 'Analyze trade-offs',
+    prompt: 'Compare local quantized GGUF inference vs. frontier cloud APIs across latency, privacy, and reasoning.'
+  }
+]
+
+export function ChatView() {
+  const providers = useAppStore((s) => s.providers)
+  const registryModels = useAppStore((s) => s.registryModels)
+  const prompts = useAppStore((s) => s.prompts)
+  const settings = useAppStore((s) => s.settings)
+  const activeConversation = useAppStore((s) => s.activeConversation)
+  const activeStreams = useAppStore((s) => s.activeStreams)
+  const chatTarget = useAppStore((s) => s.chatTarget)
+  const setChatTarget = useAppStore((s) => s.setChatTarget)
+  const startConversation = useAppStore((s) => s.startConversation)
+  const updateConversation = useAppStore((s) => s.updateConversation)
+  const sendChatMessage = useAppStore((s) => s.sendChatMessage)
+  const editChatMessage = useAppStore((s) => s.editChatMessage)
+  const regenerateChatTurn = useAppStore((s) => s.regenerateChatTurn)
+  const cancelChatStream = useAppStore((s) => s.cancelChatStream)
+  const setSection = useAppStore((s) => s.setSection)
+  const toggleContextPanel = useAppStore((s) => s.toggleContextPanel)
+  const pushToast = useAppStore((s) => s.pushToast)
+
+  const [composerText, setComposerText] = useState('')
+  const [draftSystemPrompt, setDraftSystemPrompt] = useState('')
+  const [selectedPromptId, setSelectedPromptId] = useState<string>('')
+  const [promptMenuOpen, setPromptMenuOpen] = useState(false)
+  const [attachments, setAttachments] = useState<MessageAttachmentInput[]>([])
+  const [draggingFiles, setDraggingFiles] = useState(false)
+
+  // Inline user turn editing
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
+  const [editingMsgText, setEditingMsgText] = useState('')
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const threadEndRef = useRef<HTMLDivElement | null>(null)
+
+  const enabledProviders = useMemo(() => providers.filter((p) => p.enabled), [providers])
+  const currentStream = activeConversation
+    ? activeStreams[activeConversation.id] ?? null
+    : null
+
+  const isAuto = chatTarget.configId === 'auto' || chatTarget.modelId === 'auto'
+  const selectedProvider = useMemo(
+    () => (isAuto ? null : providers.find((p) => p.id === chatTarget.configId) ?? null),
+    [isAuto, providers, chatTarget.configId]
+  )
+  const selectedRegistryModel = useMemo(
+    () =>
+      isAuto
+        ? null
+        : registryModels.find(
+            (m) => m.configId === chatTarget.configId && m.modelId === chatTarget.modelId
+          ) ?? null,
+    [isAuto, registryModels, chatTarget]
+  )
+
+  const favoriteOrRecentModels = useMemo(() => {
+    const eligible = registryModels.filter(
+      (m) => m.providerEnabled && m.type !== 'embedding' && m.type !== 'image'
+    )
+    const favs = eligible.filter((m) => m.favorite)
+    return (favs.length > 0 ? favs : eligible).slice(0, 5)
+  }, [registryModels])
+
+  // Auto-resize composer textarea cleanly
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(220, Math.max(44, el.scrollHeight))}px`
+  }, [composerText])
+
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [activeConversation?.messages.length, currentStream?.text])
+
+  const handleFilesAdded = async (files: FileList | File[]) => {
+    const added: MessageAttachmentInput[] = []
+    for (const f of Array.from(files)) {
+      try {
+        added.push(await readPickedFile(f))
+      } catch (e) {
+        pushToast('error', (e as Error).message)
+      }
+    }
+    if (added.length > 0) setAttachments((prev) => [...prev, ...added].slice(0, 16))
+  }
+
+  const handleSelectPromptTemplate = async (promptId: string) => {
+    setSelectedPromptId(promptId)
+    setPromptMenuOpen(false)
+    const tpl = prompts.find((p) => p.id === promptId)
+    const content = tpl?.content ?? ''
+    if (activeConversation) {
+      await updateConversation(activeConversation.id, { systemPrompt: content })
+      pushToast('ok', tpl ? `Applied system prompt “${tpl.title}”` : 'Cleared system prompt')
+    } else {
+      setDraftSystemPrompt(content)
+    }
+  }
+
+  const handleSend = async () => {
+    if ((!composerText.trim() && attachments.length === 0) || currentStream) return
+    if (!chatTarget.configId || !chatTarget.modelId.trim()) {
+      pushToast('error', 'Select or connect a model first.')
+      return
+    }
+    let conv = activeConversation
+    if (!conv) {
+      conv = await startConversation({
+        configId: chatTarget.configId,
+        modelId: chatTarget.modelId.trim(),
+        systemPrompt: draftSystemPrompt
+      })
+      setDraftSystemPrompt('')
+      setSelectedPromptId('')
+    }
+    const text = composerText
+    const atts = attachments
+    setComposerText('')
+    setAttachments([])
+    await sendChatMessage({
+      conversationId: conv.id,
+      configId: chatTarget.configId,
+      modelId: chatTarget.modelId.trim(),
+      content: text,
+      attachments: atts
+    })
+  }
+
+  const hasImageAttachment = attachments.some((a) => a.kind === 'image')
+  const visionUnsupported =
+    !isAuto && hasImageAttachment && selectedRegistryModel?.capabilities.vision === false
+
+  const isEmptyThread = !activeConversation || activeConversation.messages.length === 0
+  const activeSystemPromptLabel = useMemo(() => {
+    const raw = activeConversation ? activeConversation.systemPrompt : draftSystemPrompt
+    if (!raw.trim()) return null
+    const matched = prompts.find((p) => p.content.trim() === raw.trim())
+    return matched ? matched.title : 'Custom instructions'
+  }, [activeConversation, draftSystemPrompt, prompts])
+
+  const composerElement = (
+    <div className="w-full space-y-2">
+      {visionUnsupported && (
+        <div className="flex items-center gap-2 rounded-[7px] border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3 py-1.5 text-[12px] text-[var(--danger)]">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            <strong>{chatTarget.modelId}</strong> does not support image inputs. Switch to a vision model or Auto Router.
+          </span>
+        </div>
+      )}
+
+      {/* Pending attachments bar */}
+      {attachments.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {attachments.map((att, idx) => (
+            <div
+              key={`${att.name}-${idx}`}
+              className="flex items-center gap-2 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px]"
+            >
+              {att.kind === 'image' ? (
+                <img
+                  src={`data:${att.mimeType};base64,${att.data}`}
+                  alt={att.name}
+                  className="h-6 w-6 rounded-[4px] object-cover"
+                />
+              ) : (
+                <FileCode2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+              )}
+              <span className="max-w-44 truncate font-mono text-[11px] text-[var(--fg-primary)]">
+                {att.name}
+              </span>
+              <span className="text-[10.5px] text-[var(--fg-muted)]">
+                {(att.sizeBytes / 1024).toFixed(1)}KB
+              </span>
+              <button
+                type="button"
+                onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                className="text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* IDE-Grade Message Composer Surface */}
+      <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors focus-within:border-[var(--border-focus)]">
+        <textarea
+          ref={textareaRef}
+          rows={1}
+          value={composerText}
+          onChange={(e) => setComposerText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault()
+              void handleSend()
+            }
+          }}
+          placeholder={
+            enabledProviders.length === 0
+              ? 'Connect a local or cloud AI provider to start…'
+              : isAuto
+                ? 'Ask anything — Auto Router will select the best model…'
+                : `Message ${chatTarget.modelId || selectedProvider?.name || 'model'}…`
+          }
+          className="block max-h-56 w-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[13.5px] leading-[1.55] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
+        />
+
+        {/* Bottom Composer Control Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2 pt-1">
+          <div className="flex flex-wrap items-center gap-1">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.markdown,.json,.csv,.ts,.tsx,.js,.jsx,.py,.rs,.go,.java,.c,.cpp,.h,.cs,.html,.css,.sql,.yaml,.yml,.toml,.xml,.sh,.ps1,.log"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) void handleFilesAdded(e.target.files)
+                e.target.value = ''
+              }}
+            />
+            <IconButton
+              size="sm"
+              onClick={() => fileInputRef.current?.click()}
+              title="Attach files or images"
+              aria-label="Attach files"
+            >
+              <Paperclip className="h-3.75 w-3.75" />
+            </IconButton>
+
+            {/* Inline Searchable Model Selector */}
+            <ModelSelector
+              value={chatTarget}
+              onChange={setChatTarget}
+              providers={providers}
+              registryModels={registryModels}
+              autoSubLabel={settings.routerLocalityPreference}
+              onOpenModelsWorkspace={() => setSection('models')}
+              compact
+              align="left"
+            />
+
+            {/* System Prompt Quick Selector */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setPromptMenuOpen((v) => !v)}
+                title="Select system prompt template"
+                className={clsx(
+                  'inline-flex h-7 items-center gap-1.5 rounded-[6px] border px-2 text-[11.5px] transition-colors cursor-pointer',
+                  activeSystemPromptLabel
+                    ? 'border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-transparent text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-secondary)]'
+                )}
+              >
+                <BookOpen className="h-3.25 w-3.25" />
+                <span className="max-w-36 truncate">
+                  {activeSystemPromptLabel ?? 'System prompt'}
+                </span>
+              </button>
+
+              {promptMenuOpen && (
+                <div className="animate-popover absolute bottom-full left-0 z-40 mb-1.5 w-64 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-popover)] p-1 shadow-[var(--shadow-popover)]">
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectPromptTemplate('')}
+                    className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-[11.5px] text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
+                  >
+                    <span>No conversation prompt</span>
+                    {!activeSystemPromptLabel && <Check className="h-3 w-3" />}
+                  </button>
+                  <div className="my-1 border-t border-[var(--border-hairline)]" />
+                  <div className="max-h-52 overflow-y-auto">
+                    {prompts.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => void handleSelectPromptTemplate(p.id)}
+                        className="flex w-full flex-col rounded-[5px] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+                      >
+                        <span className="truncate text-[12px] font-medium text-[var(--fg-primary)]">
+                          {p.title}
+                        </span>
+                        <span className="truncate text-[10.5px] text-[var(--fg-muted)]">
+                          {p.category}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-1 border-t border-[var(--border-hairline)] pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPromptMenuOpen(false)
+                        toggleContextPanel(true)
+                      }}
+                      className="w-full rounded-[5px] px-2.5 py-1 text-left text-[11px] text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      Edit custom prompt in Context Panel →
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right side of Composer Strip: Locality disclosure + Send / Stop */}
+          <div className="flex items-center gap-2">
+            {selectedProvider && !isAuto && (
+              <span className="hidden items-center gap-1 text-[11px] text-[var(--fg-muted)] sm:inline-flex">
+                {selectedProvider.locality === 'local' ? (
+                  <HardDrive className="h-3 w-3 text-[var(--ok)]" />
+                ) : (
+                  <Cloud className="h-3 w-3 text-[var(--accent)]" />
+                )}
+                <span>{selectedProvider.name}</span>
+              </span>
+            )}
+
+            {currentStream && activeConversation ? (
+              <Button
+                size="xs"
+                variant="danger"
+                onClick={() => void cancelChatStream(activeConversation.id)}
+              >
+                <Square className="h-3 w-3" />
+                Stop
+              </Button>
+            ) : (
+              <button
+                type="button"
+                disabled={
+                  (!composerText.trim() && attachments.length === 0) ||
+                  !chatTarget.configId ||
+                  !chatTarget.modelId.trim() ||
+                  visionUnsupported
+                }
+                onClick={() => void handleSend()}
+                aria-label="Send message"
+                title="Send message (Enter)"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--accent)] text-white transition-colors hover:bg-[var(--accent-hover)] disabled:pointer-events-none disabled:opacity-35 cursor-pointer"
+              >
+                <ArrowUp className="h-3.75 w-3.75" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+
+  return (
+    <div
+      className="relative flex h-full min-h-0 flex-col"
+      onDragOver={(e) => {
+        e.preventDefault()
+        setDraggingFiles(true)
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDraggingFiles(false)
+      }}
+      onDrop={(e) => {
+        e.preventDefault()
+        setDraggingFiles(false)
+        if (e.dataTransfer.files?.length) void handleFilesAdded(e.dataTransfer.files)
+      }}
+    >
+      {draggingFiles && (
+        <div className="pointer-events-none absolute inset-4 z-30 flex items-center justify-center rounded-[10px] border border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/90">
+          <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--fg-primary)]">
+            <Paperclip className="h-4 w-4 text-[var(--accent)]" />
+            <span>Drop images or text/code files to attach</span>
+          </div>
+        </div>
+      )}
+
+      {isEmptyThread ? (
+        /* ==================================================================
+           CALM, DISTRACTION-FREE EMPTY WORKSPACE STATE
+           ================================================================== */
+        <div className="flex flex-1 flex-col items-center justify-center px-6 py-10">
+          <div className="w-full max-w-[720px] space-y-6">
+            <div className="space-y-1.5">
+              <h1 className="text-[20px] font-semibold tracking-tight text-[var(--fg-primary)]">
+                What are we building or analyzing?
+              </h1>
+              <p className="text-[13px] text-[var(--fg-muted)]">
+                {enabledProviders.length === 0
+                  ? 'Connect Ollama, LM Studio, or a cloud API key to start generating.'
+                  : 'Switch between local hardware and frontier cloud models seamlessly within a single thread.'}
+              </p>
+            </div>
+
+            {composerElement}
+
+            {enabledProviders.length === 0 ? (
+              <div className="flex items-center justify-between rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-[12.5px]">
+                <span className="text-[var(--fg-secondary)]">
+                  No AI providers configured yet. Add Ollama, LM Studio, OpenAI, Gemini, Anthropic, or OpenRouter.
+                </span>
+                <Button size="sm" variant="primary" onClick={() => setSection('models')}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Provider
+                </Button>
+              </div>
+            ) : (
+              <>
+                {/* Favorite / Recently Indexed Models Quick Strip */}
+                {favoriteOrRecentModels.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 text-[11px] text-[var(--fg-muted)]">Quick target:</span>
+                    <button
+                      type="button"
+                      onClick={() => setChatTarget({ configId: 'auto', modelId: 'auto' })}
+                      className={clsx(
+                        'inline-flex items-center gap-1.25 rounded-[6px] border px-2 py-1 text-[11.5px] transition-colors cursor-pointer',
+                        isAuto
+                          ? 'border-[var(--violet)]/40 bg-[var(--violet-soft)] text-[var(--fg-primary)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)]'
+                      )}
+                    >
+                      <Sparkles className="h-3 w-3 text-[var(--violet)]" />
+                      <span>Auto Router</span>
+                    </button>
+                    {favoriteOrRecentModels.map((m) => {
+                      const active =
+                        !isAuto &&
+                        chatTarget.configId === m.configId &&
+                        chatTarget.modelId === m.modelId
+                      return (
+                        <button
+                          key={`${m.configId}::${m.modelId}`}
+                          type="button"
+                          onClick={() =>
+                            setChatTarget({ configId: m.configId, modelId: m.modelId })
+                          }
+                          className={clsx(
+                            'inline-flex items-center gap-1.5 rounded-[6px] border px-2 py-1 font-mono text-[11px] transition-colors cursor-pointer',
+                            active
+                              ? 'border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--fg-primary)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)]'
+                          )}
+                        >
+                          {m.favorite && (
+                            <Star className="h-2.75 w-2.75 fill-[var(--warn)] text-[var(--warn)]" />
+                          )}
+                          <span className="max-w-36 truncate">{m.modelId}</span>
+                          <span
+                            className={clsx(
+                              'font-sans text-[10px] uppercase',
+                              m.locality === 'local'
+                                ? 'text-[var(--ok)]'
+                                : 'text-[var(--accent)]'
+                            )}
+                          >
+                            {m.locality}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {/* Subtle Suggested Prompts */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {STARTER_PROMPTS.map((item) => (
+                    <button
+                      key={item.title}
+                      type="button"
+                      onClick={() => {
+                        setComposerText(item.prompt)
+                        textareaRef.current?.focus()
+                      }}
+                      className="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)]/65 p-3 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)] cursor-pointer"
+                    >
+                      <div className="text-[12px] font-medium text-[var(--fg-primary)]">
+                        {item.title}
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-[var(--fg-muted)]">
+                        {item.prompt}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* ==================================================================
+           DOCUMENT-LIKE CENTERED CONVERSATION COLUMN
+           ================================================================== */
+        <>
+          <div className="flex-1 overflow-y-auto px-5 pt-6 pb-4">
+            <div className="mx-auto max-w-[760px] space-y-6">
+              {activeConversation.messages.map((msg) => {
+                if (
+                  msg.role === 'assistant' &&
+                  msg.status === 'streaming' &&
+                  currentStream?.assistantMessageId === msg.id
+                ) {
+                  return null
+                }
+                return (
+                  <DocumentTurn
+                    key={msg.id}
+                    msg={msg}
+                    isEditing={editingMsgId === msg.id}
+                    editDraft={editingMsgText}
+                    setEditDraft={setEditingMsgText}
+                    onStartEdit={() => {
+                      setEditingMsgId(msg.id)
+                      setEditingMsgText(msg.content)
+                    }}
+                    onCancelEdit={() => setEditingMsgId(null)}
+                    onSubmitEdit={async () => {
+                      if (!chatTarget.configId || !chatTarget.modelId) return
+                      setEditingMsgId(null)
+                      await editChatMessage({
+                        conversationId: activeConversation.id,
+                        messageId: msg.id,
+                        configId: chatTarget.configId,
+                        modelId: chatTarget.modelId,
+                        content: editingMsgText,
+                        attachments: msg.attachments.map((a) => ({
+                          name: a.name,
+                          mimeType: a.mimeType,
+                          kind: a.kind,
+                          sizeBytes: a.sizeBytes,
+                          data: a.data
+                        }))
+                      })
+                    }}
+                    onRegenerate={() => {
+                      if (!chatTarget.configId || !chatTarget.modelId) return
+                      void regenerateChatTurn({
+                        conversationId: activeConversation.id,
+                        assistantMessageId: msg.id,
+                        configId: chatTarget.configId,
+                        modelId: chatTarget.modelId
+                      })
+                    }}
+                    streamActive={Boolean(currentStream)}
+                  />
+                )
+              })}
+
+              {/* Live Streaming Turn */}
+              {currentStream && (
+                <article className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between gap-2 text-[12px]">
+                    <div className="flex items-center gap-2">
+                      <ProviderGlyph
+                        kind={
+                          isAuto
+                            ? 'auto'
+                            : (selectedProvider?.kind ?? 'openai-compatible')
+                        }
+                        size="xs"
+                      />
+                      <span className="font-mono text-[12px] font-medium text-[var(--fg-primary)]">
+                        {isAuto ? 'Auto Router' : currentStream.modelId}
+                      </span>
+                      {selectedProvider && (
+                        <Badge tone={selectedProvider.locality === 'local' ? 'ok' : 'accent'}>
+                          {selectedProvider.locality}
+                        </Badge>
+                      )}
+                      <Spinner className="ml-0.5" />
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => void cancelChatStream(activeConversation.id)}
+                    >
+                      <Square className="h-3 w-3 text-[var(--danger)]" />
+                      Stop
+                    </Button>
+                  </div>
+
+                  <div className="pl-6">
+                    {currentStream.text ? (
+                      <MarkdownMessage content={currentStream.text} streaming />
+                    ) : (
+                      <span className="text-[12.5px] text-[var(--fg-muted)]">
+                        Generating response…
+                      </span>
+                    )}
+                  </div>
+                </article>
+              )}
+
+              <div ref={threadEndRef} />
+            </div>
+          </div>
+
+          {/* Grounded Centered Composer */}
+          <div className="shrink-0 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent px-5 pt-2 pb-4">
+            <div className="mx-auto max-w-[760px]">{composerElement}</div>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+/* ======================== Document-Like Turn Row ======================== */
+
+function DocumentTurn({
+  msg,
+  isEditing,
+  editDraft,
+  setEditDraft,
+  onStartEdit,
+  onCancelEdit,
+  onSubmitEdit,
+  onRegenerate,
+  streamActive
+}: {
+  msg: MessageDTO
+  isEditing: boolean
+  editDraft: string
+  setEditDraft: (v: string) => void
+  onStartEdit: () => void
+  onCancelEdit: () => void
+  onSubmitEdit: () => Promise<void>
+  onRegenerate: () => void
+  streamActive: boolean
+}) {
+  const [copied, setCopied] = useState(false)
+  const [showRoute, setShowRoute] = useState(false)
+
+  const copy = () => {
+    void navigator.clipboard.writeText(msg.content)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
+  }
+
+  /* User Message — Restrained surface block, no oversized speech bubble */
+  if (msg.role === 'user') {
+    return (
+      <article className="group relative rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3">
+        {msg.attachments.length > 0 && (
+          <div className="mb-2.5 flex flex-wrap gap-2">
+            {msg.attachments.map((att) =>
+              att.kind === 'image' ? (
+                <img
+                  key={att.id}
+                  src={`data:${att.mimeType};base64,${att.data}`}
+                  alt={att.name}
+                  className="max-h-44 max-w-xs rounded-[6px] border border-[var(--border-subtle)] object-contain"
+                />
+              ) : (
+                <span
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.75 font-mono text-[11px] text-[var(--fg-secondary)]"
+                >
+                  <FileCode2 className="h-3.25 w-3.25 text-[var(--accent)]" />
+                  {att.name}
+                </span>
+              )
+            )}
+          </div>
+        )}
+
+        {isEditing ? (
+          <div className="space-y-2">
+            <textarea
+              rows={3}
+              value={editDraft}
+              onChange={(e) => setEditDraft(e.target.value)}
+              className="w-full rounded-[6px] border border-[var(--border-focus)] bg-[var(--bg-input)] p-2.5 text-[13px] leading-relaxed text-[var(--fg-primary)] focus:outline-none"
+              autoFocus
+            />
+            <div className="flex justify-end gap-1.5">
+              <Button size="xs" variant="ghost" onClick={onCancelEdit}>
+                Cancel
+              </Button>
+              <Button size="xs" variant="primary" onClick={() => void onSubmitEdit()}>
+                Update &amp; Run
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-start justify-between gap-3">
+            <p className="whitespace-pre-wrap text-[13.5px] leading-[1.62] text-[var(--fg-primary)]">
+              {msg.content}
+            </p>
+
+            {/* Hover-only contextual controls */}
+            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-120 group-hover:opacity-100">
+              <IconButton size="sm" onClick={copy} title="Copy prompt">
+                {copied ? (
+                  <Check className="h-3.25 w-3.25 text-[var(--ok)]" />
+                ) : (
+                  <Copy className="h-3.25 w-3.25" />
+                )}
+              </IconButton>
+              {!streamActive && (
+                <IconButton size="sm" onClick={onStartEdit} title="Edit prompt & regenerate">
+                  <Edit3 className="h-3.25 w-3.25" />
+                </IconButton>
+              )}
+            </div>
+          </div>
+        )}
+      </article>
+    )
+  }
+
+  /* Assistant Message — Clean document prose with subtle attribution header & hover actions */
+  return (
+    <article className="group space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <ProviderGlyph kind={msg.providerKind ?? 'openai-compatible'} size="xs" />
+          <span className="font-mono font-medium text-[var(--fg-primary)]">
+            {msg.modelId ?? 'model'}
+          </span>
+          <span className="text-[var(--fg-muted)]">{msg.providerName}</span>
+          {msg.locality && (
+            <Badge tone={msg.locality === 'local' ? 'ok' : 'accent'}>{msg.locality}</Badge>
+          )}
+          {msg.routingDecision && (
+            <button
+              type="button"
+              onClick={() => setShowRoute((v) => !v)}
+              className="cursor-pointer"
+              title="Inspect routing decision"
+            >
+              <Badge tone="violet">
+                ✦ Routed · {msg.routingDecision.taskCategory} {showRoute ? '▾' : '▸'}
+              </Badge>
+            </button>
+          )}
+          {msg.status === 'cancelled' && <Badge tone="warn">Stopped</Badge>}
+          {msg.status === 'error' && <Badge tone="danger">Failed</Badge>}
+        </div>
+
+        {/* Hover-revealed telemetry + actions */}
+        <div className="flex items-center gap-2 opacity-0 transition-opacity duration-120 group-hover:opacity-100">
+          <span className="hidden font-mono text-[10.5px] text-[var(--fg-muted)] tabular-nums sm:inline">
+            {msg.latencyMs !== null ? `${msg.latencyMs}ms` : ''}
+            {msg.outputTokens !== null ? ` · ${msg.inputTokens ?? '?'}→${msg.outputTokens}t` : ''}
+            {msg.estimatedCostUsd !== null ? ` · ~$${msg.estimatedCostUsd.toFixed(5)}` : ''}
+            {` · ${formatRelativeTime(msg.createdAt)}`}
+          </span>
+
+          <div className="flex items-center gap-0.5">
+            <IconButton size="sm" onClick={copy} title="Copy response">
+              {copied ? (
+                <Check className="h-3.25 w-3.25 text-[var(--ok)]" />
+              ) : (
+                <Copy className="h-3.25 w-3.25" />
+              )}
+            </IconButton>
+            {!streamActive && (
+              <IconButton size="sm" onClick={onRegenerate} title="Regenerate with active model">
+                <RefreshCw className="h-3.25 w-3.25" />
+              </IconButton>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {showRoute && msg.routingDecision && (
+        <div className="pl-6">
+          <RoutingDecisionInspector decision={msg.routingDecision} />
+        </div>
+      )}
+
+      <div className="pl-6">
+        {msg.content ? (
+          <MarkdownMessage content={msg.content} />
+        ) : !msg.errorMessage ? (
+          <p className="text-[12.5px] text-[var(--fg-muted)] italic">No output generated.</p>
+        ) : null}
+
+        {msg.errorMessage && (
+          <div className="mt-1 flex items-center justify-between gap-3 rounded-[7px] border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]">
+            <span>{msg.errorMessage}</span>
+            {!streamActive && (
+              <Button size="xs" variant="secondary" onClick={onRegenerate}>
+                <RotateCcw className="h-3 w-3" />
+                Retry
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </article>
+  )
+}

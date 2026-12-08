@@ -1,0 +1,260 @@
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+@import 'katex/dist/katex.min.css';
+@import 'tailwindcss';
+
+/* ==========================================================================
+   LOKOS DESIGN SYSTEM — ANTIGRAVITY-INSPIRED IDE & AI WORKSPACE TOKENS
+   Dark-first, deep charcoal layers, soft hairline borders, restrained blue &
+   violet accents, zero neon, zero heavy shadows.
+   ========================================================================== */
+
+:root {
+  --font-sans: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+
+  --ease-out-quart: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Light Theme (Clean technical paper & slate) */
+  --bg-canvas: #f7f8fa;
+  --bg-sidebar: #f0f2f5;
+  --bg-topbar: #f4f5f8;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f5f6f9;
+  --bg-popover: #ffffff;
+  --bg-input: #ffffff;
+  --bg-code: #f3f4f7;
+  --bg-hover: rgba(15, 20, 30, 0.045);
+  --bg-active: rgba(15, 20, 30, 0.075);
+
+  --border-hairline: rgba(15, 20, 30, 0.075);
+  --border-subtle: rgba(15, 20, 30, 0.105);
+  --border-strong: rgba(15, 20, 30, 0.19);
+  --border-focus: rgba(74, 108, 232, 0.55);
+
+  --fg-primary: #12151c;
+  --fg-secondary: #4a5160;
+  --fg-muted: #7b8394;
+  --fg-faint: #9da4b3;
+
+  --accent: #4668e5;
+  --accent-hover: #3958cf;
+  --accent-soft: rgba(70, 104, 229, 0.11);
+  --violet: #6d5ce8;
+  --violet-soft: rgba(109, 92, 232, 0.11);
+
+  --ok: #16804a;
+  --ok-soft: rgba(22, 128, 74, 0.11);
+  --warn: #b4620a;
+  --warn-soft: rgba(180, 98, 10, 0.12);
+  --danger: #d13438;
+  --danger-soft: rgba(209, 52, 56, 0.11);
+
+  --shadow-popover: 0 10px 30px -6px rgba(10, 14, 24, 0.14), 0 2px 8px -2px rgba(10, 14, 24, 0.07);
+  --shadow-modal: 0 20px 48px -10px rgba(10, 14, 24, 0.22);
+
+  /* Syntax highlighting tokens (Light) */
+  --syn-keyword: #5c4ad8;
+  --syn-string: #18794e;
+  --syn-title: #2f5bd9;
+  --syn-number: #b0560e;
+  --syn-comment: #8890a0;
+  --syn-type: #0d7490;
+
+  /* Backward-compatible aliases */
+  --bg-app: var(--bg-canvas);
+}
+
+html.dark {
+  /* Dark Theme (Default — Deep Charcoal & Near-Black IDE Aesthetic) */
+  --bg-canvas: #0a0b0e;
+  --bg-sidebar: #0d0f13;
+  --bg-topbar: #0c0e12;
+  --bg-surface: #111318;
+  --bg-elevated: #151820;
+  --bg-popover: #171a23;
+  --bg-input: #0e1015;
+  --bg-code: #0c0e13;
+  --bg-hover: rgba(255, 255, 255, 0.042);
+  --bg-active: rgba(255, 255, 255, 0.072);
+
+  --border-hairline: rgba(255, 255, 255, 0.055);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.145);
+  --border-focus: rgba(100, 136, 245, 0.55);
+
+  --fg-primary: #e8eaf0;
+  --fg-secondary: #9ba2b2;
+  --fg-muted: #697080;
+  --fg-faint: #4c5261;
+
+  --accent: #6488f5;
+  --accent-hover: #7999f7;
+  --accent-soft: rgba(100, 136, 245, 0.135);
+  --violet: #8e7df7;
+  --violet-soft: rgba(142, 125, 247, 0.135);
+
+  --ok: #38c786;
+  --ok-soft: rgba(56, 199, 134, 0.125);
+  --warn: #e5a33b;
+  --warn-soft: rgba(229, 163, 59, 0.125);
+  --danger: #ee6368;
+  --danger-soft: rgba(238, 99, 104, 0.125);
+
+  --shadow-popover: 0 12px 32px -6px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-modal: 0 24px 60px -12px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.08);
+
+  /* Syntax highlighting tokens (Dark) */
+  --syn-keyword: #a495fa;
+  --syn-string: #6fd3a3;
+  --syn-title: #82a4ff;
+  --syn-number: #ebae65;
+  --syn-comment: #5e6678;
+  --syn-type: #69c5db;
+
+  --bg-app: var(--bg-canvas);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--fg-primary);
+  font-family: var(--font-sans);
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  -webkit-font-smoothing: antialiased;
+}
+
+code,
+pre,
+kbd,
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Electron frameless window drag regions */
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
+
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Subtle animation keyframes */
+@keyframes lokos-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes lokos-cursor-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.animate-popover {
+  animation: lokos-fade-in 130ms var(--ease-out-quart);
+}
+
+.streaming-caret::after {
+  content: '▍';
+  display: inline-block;
+  margin-left: 2px;
+  color: var(--accent);
+  font-size: 0.88em;
+  animation: lokos-cursor-blink 1s ease-in-out infinite;
+}
+
+/* highlight.js restrained theme mapping */
+.hljs {
+  color: var(--fg-primary);
+  background: transparent;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in,
+.hljs-doctag {
+  color: var(--syn-keyword);
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-attribute {
+  color: var(--syn-string);
+}
+.hljs-title,
+.hljs-section,
+.hljs-function .hljs-title,
+.hljs-property {
+  color: var(--syn-title);
+}
+.hljs-number,
+.hljs-literal,
+.hljs-symbol,
+.hljs-bullet {
+  color: var(--syn-number);
+}
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-variable.language_,
+.hljs-attr {
+  color: var(--syn-type);
+}
+.hljs-comment,
+.hljs-quote,
+.hljs-meta {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+.hljs-deletion {
+  color: var(--danger);
+}
+
+/* KaTeX dark-theme adaptation */
+.katex {
+  font-size: 1.03em;
+  color: var(--fg-primary);
+}
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35rem 0;
+}
+
+/* Minimal, quiet scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}

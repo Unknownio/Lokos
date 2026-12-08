@@ -1,0 +1,191 @@
+import type { ModelInfo } from '@shared/types'
+import { OpenAICompatibleAdapter, inferTypeFromId } from './openai-compatible'
+import { ProviderError } from './errors'
+import { baseModel, joinUrl, num, type ConnectionProbe, type ProviderContext } from './types'
+
+/* ------------------------------ OpenAI ------------------------------ */
+
+export class OpenAIAdapter extends OpenAICompatibleAdapter {
+  readonly kind = 'openai' as const
+  readonly label = 'OpenAI'
+  protected override keyRequired = true
+  protected override maxTokensField = 'max_completion_tokens' as const
+
+  protected override headers(ctx: ProviderContext): Record<string, string> {
+    const h = super.headers(ctx)
+    const org = ctx.config.params.organization
+    const project = ctx.config.params.project
+    if (typeof org === 'string' && org.trim()) h['openai-organization'] = org.trim()
+    if (typeof project === 'string' && project.trim()) h['openai-project'] = project.trim()
+    return h
+  }
+
+  protected override mapModel(ctx: ProviderContext, m: Record<string, unknown>): ModelInfo {
+    const model = super.mapModel(ctx, m)
+    const created = num(m.created)
+    model.details.created = created ? new Date(created * 1000).toISOString().slice(0, 10) : null
+    return model
+  }
+}
+
+/* ---------------------------- OpenRouter ---------------------------- */
+
+interface OpenRouterModel {
+  id: string
+  name?: string
+  description?: string
+  context_length?: number
+  architecture?: { input_modalities?: string[]; output_modalities?: string[]; modality?: string }
+  pricing?: { prompt?: string; completion?: string }
+  top_provider?: { max_completion_tokens?: number | null; context_length?: number | null }
+  supported_parameters?: string[]
+}
+
+const MODALITIES = new Set(['text', 'image', 'audio', 'video', 'file'])
+
+function perMTok(v: unknown): number | null {
+  const n = num(v)
+  if (n === null || n < 0) return null // OpenRouter uses -1 for variable-priced routers
+  return Math.round(n * 1_000_000 * 1e6) / 1e6
+}
+
+export class OpenRouterAdapter extends OpenAICompatibleAdapter {
+  readonly kind = 'openrouter' as const
+  readonly label = 'OpenRouter'
+  protected override keyRequired = true
+
+  protected override headers(ctx: ProviderContext): Record<string, string> {
+    const h = super.headers(ctx)
+    const title = ctx.config.params.appTitle
+    h['x-title'] = typeof title === 'string' && title.trim() ? title.trim() : 'Lokos'
+    return h
+  }
+
+  override async testConnection(ctx: ProviderContext): Promise<ConnectionProbe> {
+    // /models is public on OpenRouter, so validate the key explicitly.
+    const res = await ctx.http.request({
+      ...this.req(ctx),
+      url: joinUrl(ctx.config.baseUrl, 'key'),
+      headers: this.headers(ctx)
+    })
+    const body = await res.json<{ data?: { label?: string; limit?: number | null; usage?: number; is_free_tier?: boolean } }>()
+    const d = body.data
+    if (!d) throw new ProviderError('bad_response', 'OpenRouter /key response had no data.')
+    const models = await this.listModels(ctx)
+    const usage = typeof d.usage === 'number' ? `usage $${d.usage.toFixed(4)}` : null
+    const limit = typeof d.limit === 'number' ? `limit $${d.limit}` : 'no credit limit'
+    return {
+      message: `Key valid. ${models.length} model(s) available.`,
+      serverInfo: [d.label ? `key “${d.label}”` : null, usage, limit, d.is_free_tier ? 'free tier' : null].filter(Boolean).join(' · '),
+      modelCount: models.length
+    }
+  }
+
+  protected override mapModel(ctx: ProviderContext, raw: Record<string, unknown>): ModelInfo {
+    const m = raw as unknown as OpenRouterModel
+    const inputs = (m.architecture?.input_modalities ?? []).filter((x) => MODALITIES.has(x)) as ModelInfo['inputModalities']
+    const outputs = (m.architecture?.output_modalities ?? []).filter((x) => MODALITIES.has(x)) as ModelInfo['outputModalities']
+    const params = m.supported_parameters
+    const prompt = perMTok(m.pricing?.prompt)
+    const completion = perMTok(m.pricing?.completion)
+    return baseModel(ctx, m.id, {
+      displayName: m.name ?? m.id,
+      description: m.description ?? null,
+      type: outputs.includes('image') && !outputs.includes('text') ? 'image' : 'chat',
+      contextWindow: num(m.context_length) ?? num(m.top_provider?.context_length),
+      maxOutputTokens: num(m.top_provider?.max_completion_tokens),
+      capabilities: {
+        streaming: true, // all OpenRouter chat models stream (documented API behaviour)
+        tools: params ? params.includes('tools') : null,
+        vision: inputs.length ? inputs.includes('image') : null,
+        embedding: false,
+        reasoning: params ? params.includes('reasoning') || params.includes('include_reasoning') : null
+      },
+      inputModalities: inputs,
+      outputModalities: outputs,
+      pricing: prompt !== null || completion !== null ? { inputPerMTok: prompt, outputPerMTok: completion, source: 'provider-api' } : null,
+      details: { vendor: m.id.split('/')[0] ?? null }
+    })
+  }
+}
+
+/* ----------------------------- LM Studio ---------------------------- */
+
+interface LmStudioModel {
+  id: string
+  type?: 'llm' | 'vlm' | 'embeddings' | string
+  publisher?: string
+  arch?: string
+  compatibility_type?: string
+  quantization?: string
+  state?: 'loaded' | 'not-loaded' | string
+  max_context_length?: number
+  capabilities?: string[]
+}
+
+export class LMStudioAdapter extends OpenAICompatibleAdapter {
+  readonly kind = 'lmstudio' as const
+  readonly label = 'LM Studio'
+
+  /** LM Studio's native REST API lives at <root>/api/v0, next to the OpenAI-compatible /v1. */
+  private nativeRoot(baseUrl: string): string {
+    return baseUrl.replace(/\/v1\/?$/, '')
+  }
+
+  override async listModels(ctx: ProviderContext): Promise<ModelInfo[]> {
+    try {
+      const res = await ctx.http.request({
+        ...this.req(ctx),
+        url: joinUrl(this.nativeRoot(ctx.config.baseUrl), 'api/v0/models'),
+        headers: this.headers(ctx)
+      })
+      const body = await res.json<{ data?: LmStudioModel[] }>()
+      if (Array.isArray(body.data)) {
+        return body.data.map((m) => this.mapNative(ctx, m)).sort((a, b) => a.modelId.localeCompare(b.modelId))
+      }
+    } catch (e) {
+      // Older LM Studio builds lack /api/v0 - fall back to the OpenAI-compatible list.
+      if (e instanceof ProviderError && e.code !== 'not_found' && e.code !== 'bad_response') throw e
+    }
+    return super.listModels(ctx)
+  }
+
+  private mapNative(ctx: ProviderContext, m: LmStudioModel): ModelInfo {
+    const type: ModelInfo['type'] = m.type === 'embeddings' ? 'embedding' : m.type === 'llm' || m.type === 'vlm' ? 'chat' : 'unknown'
+    return baseModel(ctx, m.id, {
+      type,
+      contextWindow: num(m.max_context_length),
+      capabilities: {
+        streaming: type === 'chat' ? true : null,
+        tools: Array.isArray(m.capabilities) ? m.capabilities.includes('tool_use') : null,
+        vision: m.type === 'vlm' ? true : m.type === 'llm' ? false : null,
+        embedding: type === 'embedding',
+        reasoning: null
+      },
+      inputModalities: m.type === 'vlm' ? ['text', 'image'] : type === 'chat' ? ['text'] : [],
+      outputModalities: type === 'chat' ? ['text'] : type === 'embedding' ? ['embedding'] : [],
+      details: {
+        state: m.state ?? null,
+        publisher: m.publisher ?? null,
+        arch: m.arch ?? null,
+        format: m.compatibility_type ?? null,
+        quantization: m.quantization ?? null
+      }
+    })
+  }
+}
+
+/* ------------------------ Custom OpenAI-compatible ------------------------ */
+
+export class CustomOpenAIAdapter extends OpenAICompatibleAdapter {
+  readonly kind = 'openai-compatible' as const
+  readonly label = 'Custom endpoint'
+  // Not every compatible server accepts stream_options; omit it for maximum compatibility.
+  protected override streamUsage = false
+
+  protected override mapModel(ctx: ProviderContext, m: Record<string, unknown>): ModelInfo {
+    const model = super.mapModel(ctx, m)
+    model.type = inferTypeFromId(model.modelId)
+    return model
+  }
+}

@@ -1,0 +1,465 @@
+/**
+ * Types shared between the main process and the renderer.
+ * Nothing in this file may reference Node or DOM APIs.
+ */
+
+export type ProviderKind =
+  | 'openai'
+  | 'gemini'
+  | 'anthropic'
+  | 'openrouter'
+  | 'ollama'
+  | 'lmstudio'
+  | 'openai-compatible'
+
+/** Where requests for a provider configuration actually go, derived from the resolved address. */
+export type NetworkLocality = 'loopback' | 'lan' | 'public' | 'unknown'
+
+/** Declared deployment class shown in the UI. */
+export type ProviderLocality = 'local' | 'cloud'
+
+export type ConnectionState = 'unknown' | 'ok' | 'error'
+
+export interface ProviderConfigDTO {
+  id: string
+  kind: ProviderKind
+  name: string
+  baseUrl: string
+  enabled: boolean
+  timeoutMs: number
+  defaultModel: string | null
+  params: Record<string, unknown>
+  /** True when an encrypted credential is stored. The key itself never leaves the main process. */
+  hasApiKey: boolean
+  locality: ProviderLocality
+  status: ConnectionState
+  statusMessage: string | null
+  lastCheckedAt: number | null
+  networkLocality: NetworkLocality
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ProviderConfigInput {
+  kind: ProviderKind
+  name: string
+  baseUrl: string
+  enabled: boolean
+  timeoutMs: number
+  defaultModel: string | null
+  params: Record<string, unknown>
+  /**
+   * undefined = leave stored key unchanged, null = remove key, string = replace key.
+   * Travels renderer -> main once and is encrypted immediately.
+   */
+  apiKey?: string | null
+}
+
+export type Modality = 'text' | 'image' | 'audio' | 'video' | 'file' | 'embedding'
+
+/** Capability flags. `null` means "not reported by the provider" - never guessed. */
+export interface ModelCapabilities {
+  streaming: boolean | null
+  tools: boolean | null
+  vision: boolean | null
+  embedding: boolean | null
+  reasoning: boolean | null
+}
+
+export interface ModelPricing {
+  /** USD per 1M input tokens. */
+  inputPerMTok: number | null
+  /** USD per 1M output tokens. */
+  outputPerMTok: number | null
+  source: 'provider-api'
+}
+
+export interface ModelInfo {
+  configId: string
+  providerKind: ProviderKind
+  modelId: string
+  displayName: string
+  description: string | null
+  type: 'chat' | 'embedding' | 'image' | 'audio' | 'other' | 'unknown'
+  contextWindow: number | null
+  maxOutputTokens: number | null
+  capabilities: ModelCapabilities
+  inputModalities: Modality[]
+  outputModalities: Modality[]
+  pricing: ModelPricing | null
+  locality: ProviderLocality
+  /** Provider-specific extra information (size, quantization, loaded state...). */
+  details: Record<string, string | number | boolean | null>
+  fetchedAt: number
+}
+
+export type ModelAvailability = 'available' | 'untested' | 'unreachable' | 'disabled'
+
+export interface ModelPreferencePatch {
+  favorite?: boolean
+  systemPromptId?: string | null
+  capabilityOverrides?: Partial<ModelCapabilities>
+  contextWindowOverride?: number | null
+}
+
+export interface RegistryModelDTO extends ModelInfo {
+  providerName: string
+  providerEnabled: boolean
+  availability: ModelAvailability
+  favorite: boolean
+  systemPromptId: string | null
+  /** Raw provider-reported capabilities before user overrides. */
+  reportedCapabilities: ModelCapabilities
+  capabilityOverrides: Partial<ModelCapabilities>
+  contextWindowOverride: number | null
+}
+
+export interface ConnectionTestResult {
+  ok: boolean
+  latencyMs: number | null
+  message: string
+  /** Optional server info (e.g. Ollama version). */
+  serverInfo: string | null
+  modelCount: number | null
+  networkLocality: NetworkLocality
+}
+
+/* ---------- Standardized internal message format ---------- */
+
+export type ChatRole = 'system' | 'user' | 'assistant'
+
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mimeType: string; dataBase64: string }
+
+export interface ChatMessage {
+  role: ChatRole
+  content: ChatContentPart[]
+}
+
+export interface GenerationParams {
+  temperature?: number
+  topP?: number
+  maxOutputTokens?: number
+}
+
+export interface TokenUsage {
+  inputTokens: number | null
+  outputTokens: number | null
+}
+
+export type StreamEvent =
+  | { type: 'delta'; text: string }
+  | { type: 'usage'; usage: TokenUsage }
+  | { type: 'done'; finishReason: string | null }
+  | { type: 'error'; message: string }
+
+export interface ChatTestResult {
+  text: string
+  usage: TokenUsage
+  latencyMs: number
+  firstTokenMs: number | null
+  finishReason: string | null
+}
+
+export interface OllamaPullProgress {
+  status: string
+  completed: number | null
+  total: number | null
+}
+
+/* ---------- Phase 2: Prompts, Memory & Multi-Model Conversations ---------- */
+
+export type PromptCategory = 'programming' | 'research' | 'writing' | 'analysis' | 'custom'
+
+export interface PromptTemplateDTO {
+  id: string
+  title: string
+  description: string
+  category: PromptCategory
+  content: string
+  /** Variables extracted from `{{variable_name}}` placeholders. */
+  variables: string[]
+  isBuiltin: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export interface PromptTemplateInput {
+  title: string
+  description: string
+  category: PromptCategory
+  content: string
+}
+
+export interface PromptCollectionExport {
+  format: 'lokos-prompts-v1'
+  exportedAt: number
+  prompts: PromptTemplateInput[]
+}
+
+export interface MemoryItemDTO {
+  id: string
+  key: string
+  content: string
+  enabled: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export interface MemoryItemInput {
+  key: string
+  content: string
+  enabled: boolean
+}
+
+export interface ConversationFolderDTO {
+  id: string
+  name: string
+  createdAt: number
+}
+
+export type AttachmentKind = 'image' | 'text'
+
+export interface MessageAttachmentInput {
+  name: string
+  mimeType: string
+  kind: AttachmentKind
+  sizeBytes: number
+  /** Base64 image bytes when kind === 'image', UTF-8 text when kind === 'text'. */
+  data: string
+}
+
+export interface MessageAttachmentDTO extends MessageAttachmentInput {
+  id: string
+}
+
+export type MessageStatus = 'streaming' | 'complete' | 'cancelled' | 'error'
+
+/* ---------- Phase 3: Intelligent Model Router & Multi-Model Comparison ---------- */
+
+export type TaskCategory =
+  | 'simple'
+  | 'coding'
+  | 'reasoning'
+  | 'document'
+  | 'vision'
+  | 'private'
+
+export type RouterLocalityPreference = 'balanced' | 'prefer-local' | 'local-only' | 'prefer-cloud'
+
+export interface RoutingRuleDTO {
+  id: string
+  name: string
+  enabled: boolean
+  priority: number
+  /** Match criteria (null = match any) */
+  taskCategory: TaskCategory | null
+  keywordPattern: string | null
+  minContextTokens: number | null
+  requireVision: boolean
+  /** Action */
+  targetLocality: ProviderLocality | null
+  targetConfigId: string | null
+  targetModelId: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface RoutingRuleInput {
+  name: string
+  enabled: boolean
+  priority: number
+  taskCategory: TaskCategory | null
+  keywordPattern: string | null
+  minContextTokens: number | null
+  requireVision: boolean
+  targetLocality: ProviderLocality | null
+  targetConfigId: string | null
+  targetModelId: string | null
+}
+
+export interface RoutedCandidateDTO {
+  configId: string
+  providerName: string
+  providerKind: ProviderKind
+  locality: ProviderLocality
+  modelId: string
+  score: number
+  estimatedCostUsd: number | null
+  historicalLatencyMs: number | null
+  reasons: string[]
+}
+
+export interface RejectedCandidateDTO {
+  configId: string
+  providerName: string
+  modelId: string
+  locality: ProviderLocality
+  reason: string
+}
+
+export interface RoutingAttemptRecord {
+  configId: string
+  providerName: string
+  modelId: string
+  locality: ProviderLocality
+  attemptNumber: number
+  ok: boolean
+  errorMessage: string | null
+}
+
+export interface RoutingDecisionDTO {
+  taskCategory: TaskCategory
+  complexity: 'low' | 'medium' | 'high'
+  estimatedInputTokens: number
+  requiresVision: boolean
+  enforcedLocalOnly: boolean
+  matchedRuleName: string | null
+  summary: string
+  selected: RoutedCandidateDTO
+  fallbacks: RoutedCandidateDTO[]
+  rejected: RejectedCandidateDTO[]
+  /** Populated after execution if retries or provider fallbacks occurred. */
+  attempts?: RoutingAttemptRecord[]
+}
+
+export interface ComparisonTargetInput {
+  configId: string
+  modelId: string
+}
+
+export interface ComparisonResultDTO {
+  id: string
+  runId: string
+  configId: string
+  providerKind: ProviderKind
+  providerName: string
+  locality: ProviderLocality
+  modelId: string
+  content: string
+  status: MessageStatus
+  errorMessage: string | null
+  inputTokens: number | null
+  outputTokens: number | null
+  estimatedCostUsd: number | null
+  latencyMs: number | null
+  firstTokenMs: number | null
+  finishReason: string | null
+  createdAt: number
+}
+
+export interface ComparisonRunDTO {
+  id: string
+  prompt: string
+  systemPrompt: string
+  attachments: MessageAttachmentInput[]
+  params: GenerationParams
+  preferredResultId: string | null
+  results: ComparisonResultDTO[]
+  createdAt: number
+}
+
+export interface MessageDTO {
+  id: string
+  conversationId: string
+  role: 'user' | 'assistant'
+  content: string
+  attachments: MessageAttachmentDTO[]
+  /** Provider & model attribution (always populated on assistant responses). */
+  configId: string | null
+  providerKind: ProviderKind | null
+  providerName: string | null
+  locality: ProviderLocality | null
+  modelId: string | null
+  status: MessageStatus
+  errorMessage: string | null
+  inputTokens: number | null
+  outputTokens: number | null
+  /** Strictly computed from provider-reported pricing; null when pricing is unreported or local. */
+  estimatedCostUsd: number | null
+  latencyMs: number | null
+  firstTokenMs: number | null
+  finishReason: string | null
+  params: GenerationParams
+  /** Populated when the turn was dispatched via Automatic Intelligent Routing. */
+  routingDecision: RoutingDecisionDTO | null
+  createdAt: number
+}
+
+export interface ConversationSummaryDTO {
+  id: string
+  title: string
+  folderId: string | null
+  pinned: boolean
+  archived: boolean
+  configId: string | null
+  modelId: string | null
+  systemPrompt: string
+  params: GenerationParams
+  messageCount: number
+  lastMessagePreview: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ConversationDetailDTO extends ConversationSummaryDTO {
+  messages: MessageDTO[]
+}
+
+export interface ConversationUpdatePatch {
+  title?: string
+  folderId?: string | null
+  pinned?: boolean
+  archived?: boolean
+  configId?: string | null
+  modelId?: string | null
+  systemPrompt?: string
+  params?: GenerationParams
+}
+
+/* ---------- Settings ---------- */
+
+export type ThemePreference = 'dark' | 'light' | 'system'
+
+export interface AppSettings {
+  theme: ThemePreference
+  /** When true the network policy rejects every request to a public address. */
+  localOnlyMode: boolean
+  /** Allow providers to target hosts on the local network (RFC1918, ULA). */
+  allowLanEndpoints: boolean
+  /** Global preferred provider configuration ID. */
+  defaultConfigId: string | null
+  /** Global preferred model ID on defaultConfigId. */
+  defaultModelId: string | null
+  /** Optional global system instructions prepended across conversations when enabled. */
+  globalSystemPrompt: string
+  globalSystemPromptEnabled: boolean
+  /** Whether enabled Application Memory facts are injected into chat system instructions. */
+  memoryEnabled: boolean
+  /** Default generation parameters for new conversations. */
+  defaultTemperature: number | null
+  defaultTopP: number | null
+  defaultMaxOutputTokens: number | null
+  /** Phase 3: Intelligent AI Model Router configuration */
+  routerLocalityPreference: RouterLocalityPreference
+  routerEnableFallback: boolean
+  routerMaxRetries: number
+  routerRetryDelayMs: number
+  routerMaxCostUsd: number | null
+  routerMaxLatencyMs: number | null
+}
+
+export interface SecurityStatus {
+  encryptionAvailable: boolean
+  backend: string
+  platform: string
+}
+
+export interface AppInfo {
+  version: string
+  platform: string
+  dataDir: string
+  dbPath: string
+  schemaVersion: number
+}

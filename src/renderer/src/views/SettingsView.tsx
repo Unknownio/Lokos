@@ -1,0 +1,1002 @@
+import { PROVIDER_CATALOG } from '@shared/provider-catalog'
+import type { RouterLocalityPreference } from '@shared/types'
+import clsx from 'clsx'
+import {
+  Cpu,
+  Database,
+  FolderOpen,
+  Globe,
+  Palette,
+  PlugZap,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Settings,
+  Shield,
+  SlidersHorizontal,
+  Terminal,
+  Trash2
+} from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
+import {
+  Badge,
+  Button,
+  Input,
+  Kbd,
+  ProviderGlyph,
+  Select,
+  StatusDot,
+  Switch,
+  Textarea
+} from '../components/ui'
+import { ipcInvoke } from '../lib/ipc-client'
+import { useAppStore } from '../store/app-store'
+
+type SettingsCategory =
+  | 'general'
+  | 'appearance'
+  | 'ai'
+  | 'providers'
+  | 'network'
+  | 'privacy'
+  | 'storage'
+  | 'advanced'
+
+const CATEGORIES: {
+  id: SettingsCategory
+  label: string
+  icon: typeof Settings
+  keywords: string
+}[] = [
+  {
+    id: 'general',
+    label: 'General',
+    icon: Settings,
+    keywords: 'default model provider startup version language general'
+  },
+  {
+    id: 'appearance',
+    label: 'Appearance',
+    icon: Palette,
+    keywords: 'theme dark light system sidebar context panel shortcuts appearance'
+  },
+  {
+    id: 'ai',
+    label: 'AI',
+    icon: Cpu,
+    keywords: 'temperature top p max output tokens global system prompt router fallback cost latency'
+  },
+  {
+    id: 'providers',
+    label: 'Providers',
+    icon: PlugZap,
+    keywords: 'openai gemini anthropic openrouter ollama lm studio endpoint api key'
+  },
+  {
+    id: 'network',
+    label: 'Network',
+    icon: Globe,
+    keywords: 'lan local network retries retry delay timeout ssrf dns'
+  },
+  {
+    id: 'privacy',
+    label: 'Privacy',
+    icon: Shield,
+    keywords: 'local only mode privacy application memory facts telemetry cloud block'
+  },
+  {
+    id: 'storage',
+    label: 'Storage',
+    icon: Database,
+    keywords: 'database sqlite path folder export prompts delete conversations storage'
+  },
+  {
+    id: 'advanced',
+    label: 'Advanced',
+    icon: Terminal,
+    keywords: 'keystore dpapi keychain sandbox csp schema diagnostics logs advanced'
+  }
+]
+
+function SettingRow({
+  title,
+  description,
+  children
+}: {
+  title: string
+  description: string
+  children: ReactNode
+}) {
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-hairline)] py-3.5 last:border-b-0">
+      <div className="max-w-md space-y-0.5">
+        <div className="text-[13px] font-medium text-[var(--fg-primary)]">{title}</div>
+        <p className="text-[11.5px] leading-relaxed text-[var(--fg-muted)]">{description}</p>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">{children}</div>
+    </div>
+  )
+}
+
+export function SettingsView() {
+  const settings = useAppStore((s) => s.settings)
+  const updateSettings = useAppStore((s) => s.updateSettings)
+  const appInfo = useAppStore((s) => s.appInfo)
+  const security = useAppStore((s) => s.security)
+  const providers = useAppStore((s) => s.providers)
+  const registryModels = useAppStore((s) => s.registryModels)
+  const memoryItems = useAppStore((s) => s.memoryItems)
+  const conversations = useAppStore((s) => s.conversations)
+  const activity = useAppStore((s) => s.activity)
+  const testingIds = useAppStore((s) => s.testingIds)
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed)
+  const contextPanelOpen = useAppStore((s) => s.contextPanelOpen)
+  const toggleSidebar = useAppStore((s) => s.toggleSidebar)
+  const toggleContextPanel = useAppStore((s) => s.toggleContextPanel)
+  const testProvider = useAppStore((s) => s.testProvider)
+  const createMemory = useAppStore((s) => s.createMemory)
+  const updateMemory = useAppStore((s) => s.updateMemory)
+  const deleteMemory = useAppStore((s) => s.deleteMemory)
+  const clearMemory = useAppStore((s) => s.clearMemory)
+  const exportPrompts = useAppStore((s) => s.exportPrompts)
+  const deleteConversation = useAppStore((s) => s.deleteConversation)
+  const setSection = useAppStore((s) => s.setSection)
+  const pushToast = useAppStore((s) => s.pushToast)
+
+  const [activeCat, setActiveCat] = useState<SettingsCategory>('general')
+  const [search, setSearch] = useState('')
+
+  // Editable numeric/text drafts
+  const [temp, setTemp] = useState(
+    settings.defaultTemperature !== null ? String(settings.defaultTemperature) : ''
+  )
+  const [topP, setTopP] = useState(
+    settings.defaultTopP !== null ? String(settings.defaultTopP) : ''
+  )
+  const [maxTok, setMaxTok] = useState(
+    settings.defaultMaxOutputTokens !== null ? String(settings.defaultMaxOutputTokens) : ''
+  )
+  const [globalPrompt, setGlobalPrompt] = useState(settings.globalSystemPrompt)
+  const [maxCost, setMaxCost] = useState(
+    settings.routerMaxCostUsd !== null ? String(settings.routerMaxCostUsd) : ''
+  )
+  const [maxLatency, setMaxLatency] = useState(
+    settings.routerMaxLatencyMs !== null ? String(settings.routerMaxLatencyMs) : ''
+  )
+  const [retries, setRetries] = useState(String(settings.routerMaxRetries))
+  const [retryDelay, setRetryDelay] = useState(String(settings.routerRetryDelayMs))
+
+  // Memory drafts
+  const [memKey, setMemKey] = useState('')
+  const [memVal, setMemVal] = useState('')
+  const [confirmPurgeChats, setConfirmPurgeChats] = useState(false)
+
+  const visibleCategories = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return [activeCat]
+    return CATEGORIES.filter(
+      (c) => c.label.toLowerCase().includes(q) || c.keywords.includes(q)
+    ).map((c) => c.id)
+  }, [search, activeCat])
+
+  const chatModels = useMemo(
+    () =>
+      registryModels.filter(
+        (m) => m.providerEnabled && m.type !== 'embedding' && m.type !== 'image'
+      ),
+    [registryModels]
+  )
+
+  const saveAiParams = async () => {
+    await updateSettings({
+      defaultTemperature:
+        temp.trim() !== '' && Number.isFinite(Number(temp))
+          ? Math.min(2, Math.max(0, Number(temp)))
+          : null,
+      defaultTopP:
+        topP.trim() !== '' && Number.isFinite(Number(topP))
+          ? Math.min(1, Math.max(0, Number(topP)))
+          : null,
+      defaultMaxOutputTokens:
+        maxTok.trim() !== '' && Number.isFinite(Number(maxTok))
+          ? Math.max(1, Math.round(Number(maxTok)))
+          : null,
+      globalSystemPrompt: globalPrompt,
+      routerMaxCostUsd:
+        maxCost.trim() !== '' && Number.isFinite(Number(maxCost))
+          ? Math.max(0, Number(maxCost))
+          : null,
+      routerMaxLatencyMs:
+        maxLatency.trim() !== '' && Number.isFinite(Number(maxLatency))
+          ? Math.max(500, Math.round(Number(maxLatency)))
+          : null
+    })
+    pushToast('ok', 'Saved AI parameters & routing limits')
+  }
+
+  const saveNetworkPolicy = async () => {
+    await updateSettings({
+      routerMaxRetries: Math.min(3, Math.max(0, Math.round(Number(retries) || 0))),
+      routerRetryDelayMs: Math.min(10000, Math.max(100, Math.round(Number(retryDelay) || 800)))
+    })
+    pushToast('ok', 'Saved network retry policy')
+  }
+
+  return (
+    <div className="flex h-full min-h-0">
+      {/* Left-Side Settings Navigation */}
+      <nav
+        aria-label="Settings sections"
+        className="flex w-56 shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/60 p-3 select-none"
+      >
+        <div className="relative mb-3">
+          <Search className="pointer-events-none absolute top-2.25 left-2.5 h-3.5 w-3.5 text-[var(--fg-muted)]" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search settings…"
+            className="h-8 pl-8 text-[12px]"
+          />
+        </div>
+
+        <div className="space-y-0.5">
+          {CATEGORIES.map((cat) => {
+            const Icon = cat.icon
+            const active = search.trim()
+              ? visibleCategories.includes(cat.id)
+              : activeCat === cat.id
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => {
+                  setSearch('')
+                  setActiveCat(cat.id)
+                }}
+                className={clsx(
+                  'flex h-8 w-full items-center gap-2.25 rounded-[6px] px-2.5 text-[12.5px] transition-colors cursor-pointer',
+                  active
+                    ? 'bg-[var(--bg-active)] font-medium text-[var(--fg-primary)]'
+                    : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]'
+                )}
+              >
+                <Icon
+                  className={clsx(
+                    'h-3.75 w-3.75',
+                    active ? 'text-[var(--accent)]' : 'text-[var(--fg-muted)]'
+                  )}
+                />
+                <span>{cat.label}</span>
+              </button>
+            )
+          })}
+        </div>
+      </nav>
+
+      {/* Central Settings Content */}
+      <div className="min-w-0 flex-1 overflow-y-auto px-8 py-6">
+        <div className="mx-auto max-w-2xl space-y-8">
+          {visibleCategories.length === 0 && (
+            <p className="py-12 text-center text-[13px] text-[var(--fg-muted)]">
+              No settings matched “{search}”.
+            </p>
+          )}
+
+          {/* 1. GENERAL */}
+          {visibleCategories.includes('general') && (
+            <section className="space-y-2">
+              <header className="border-b border-[var(--border-subtle)] pb-2">
+                <h2 className="text-[15px] font-semibold tracking-tight">General</h2>
+                <p className="text-[12px] text-[var(--fg-muted)]">
+                  Default model preferences and workspace startup behavior.
+                </p>
+              </header>
+
+              <div>
+                <SettingRow
+                  title="Preferred Default Model"
+                  description="Used automatically when starting new conversations unless overridden."
+                >
+                  <Select
+                    value={
+                      settings.defaultConfigId && settings.defaultModelId
+                        ? `${settings.defaultConfigId}::${settings.defaultModelId}`
+                        : ''
+                    }
+                    onChange={(e) => {
+                      const v = e.target.value
+                      if (!v) {
+                        void updateSettings({ defaultConfigId: null, defaultModelId: null })
+                      } else {
+                        const i = v.indexOf('::')
+                        void updateSettings({
+                          defaultConfigId: v.slice(0, i),
+                          defaultModelId: v.slice(i + 2)
+                        })
+                      }
+                    }}
+                    className="w-60 font-mono text-[12px]"
+                  >
+                    <option value="">Automatic / First Favorite</option>
+                    {chatModels.map((m) => (
+                      <option
+                        key={`${m.configId}::${m.modelId}`}
+                        value={`${m.configId}::${m.modelId}`}
+                      >
+                        {m.modelId} ({m.providerName})
+                      </option>
+                    ))}
+                  </Select>
+                </SettingRow>
+
+                <SettingRow
+                  title="Application Version"
+                  description="Desktop runtime and active operating system target."
+                >
+                  <span className="font-mono text-[12px] text-[var(--fg-secondary)]">
+                    Lokos v{appInfo?.version ?? '0.3.0'} ({appInfo?.platform ?? 'desktop'})
+                  </span>
+                </SettingRow>
+              </div>
+            </section>
+          )}
+
+          {/* 2. APPEARANCE */}
+          {visibleCategories.includes('appearance') && (
+            <section className="space-y-2">
+              <header className="border-b border-[var(--border-subtle)] pb-2">
+                <h2 className="text-[15px] font-semibold tracking-tight">Appearance</h2>
+                <p className="text-[12px] text-[var(--fg-muted)]">
+                  Color theme, workspace panels and keyboard navigation.
+                </p>
+              </header>
+
+              <div>
+                <SettingRow
+                  title="Color Theme"
+                  description="Dark-first deep charcoal theme by default, or sync with system appearance."
+                >
+                  <div className="flex items-center rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[12px]">
+                    {(['dark', 'light', 'system'] as const).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => void updateSettings({ theme: t })}
+                        className={clsx(
+                          'rounded-[5px] px-3 py-1 font-medium capitalize transition-colors cursor-pointer',
+                          settings.theme === t
+                            ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                            : 'text-[var(--fg-muted)] hover:text-[var(--fg-secondary)]'
+                        )}
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                </SettingRow>
+
+                <SettingRow
+                  title="Compact Icon-Only Sidebar"
+                  description="Collapse the left navigation sidebar into a 52px icon rail with tooltips."
+                >
+                  <Switch
+                    checked={sidebarCollapsed}
+                    onChange={() => toggleSidebar()}
+                    label="Collapse left sidebar"
+                  />
+                </SettingRow>
+
+                <SettingRow
+                  title="Right Context Inspector"
+                  description="Show contextual model, parameter and prompt controls beside the workspace."
+                >
+                  <Switch
+                    checked={contextPanelOpen}
+                    onChange={(v) => toggleContextPanel(v)}
+                    label="Show right context panel"
+                  />
+                </SettingRow>
+
+                <div className="pt-3">
+                  <div className="mb-2 text-[12px] font-medium text-[var(--fg-secondary)]">
+                    Keyboard Shortcuts
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[11.5px]">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--fg-secondary)]">New conversation</span>
+                      <Kbd>Ctrl + N</Kbd>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--fg-secondary)]">Quick jump &amp; search</span>
+                      <Kbd>Ctrl + K</Kbd>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--fg-secondary)]">Toggle left sidebar</span>
+                      <Kbd>Ctrl + B</Kbd>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--fg-secondary)]">Toggle context panel</span>
+                      <Kbd>Ctrl + I</Kbd>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--fg-secondary)]">Switch workspaces</span>
+                      <Kbd>Ctrl + 1…7</Kbd>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--fg-secondary)]">Open settings</span>
+                      <Kbd>Ctrl + ,</Kbd>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* 3. AI */}
+          {visibleCategories.includes('ai') && (
+            <section className="space-y-3">
+              <header className="border-b border-[var(--border-subtle)] pb-2">
+                <h2 className="text-[15px] font-semibold tracking-tight">AI &amp; Orchestration</h2>
+                <p className="text-[12px] text-[var(--fg-muted)]">
+                  Default generation parameters, global instructions and Intelligent Router ceilings.
+                </p>
+              </header>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
+                    Default Temperature (0–2)
+                  </label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={2}
+                    step={0.1}
+                    value={temp}
+                    onChange={(e) => setTemp(e.target.value)}
+                    placeholder="Provider default"
+                    className="font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
+                    Default Top P (0–1)
+                  </label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={topP}
+                    onChange={(e) => setTopP(e.target.value)}
+                    placeholder="Provider default"
+                    className="font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
+                    Max Output Tokens
+                  </label>
+                  <Input
+                    type="number"
+                    min={1}
+                    step={256}
+                    value={maxTok}
+                    onChange={(e) => setMaxTok(e.target.value)}
+                    placeholder="Provider default"
+                    className="font-mono"
+                  />
+                </div>
+              </div>
+
+              <SettingRow
+                title="Router Locality Preference"
+                description="Controls how Auto Router weighs local hardware against cloud frontier models."
+              >
+                <Select
+                  value={settings.routerLocalityPreference}
+                  onChange={(e) =>
+                    void updateSettings({
+                      routerLocalityPreference: e.target.value as RouterLocalityPreference
+                    })
+                  }
+                  className="w-52 text-[12px]"
+                >
+                  <option value="balanced">Balanced</option>
+                  <option value="prefer-local">Prefer Local</option>
+                  <option value="local-only">Strict Local-Only</option>
+                  <option value="prefer-cloud">Prefer Cloud</option>
+                </Select>
+              </SettingRow>
+
+              <SettingRow
+                title="Automatic Provider Fallback"
+                description="Fail over to ranked fallback models on transient failure (local tasks never switch to cloud)."
+              >
+                <Switch
+                  checked={settings.routerEnableFallback}
+                  onChange={(routerEnableFallback) =>
+                    void updateSettings({ routerEnableFallback })
+                  }
+                  label="Automatic provider fallback"
+                />
+              </SettingRow>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
+                    Max Cost Ceiling / Turn (USD)
+                  </label>
+                  <Input
+                    type="number"
+                    min={0}
+                    step={0.001}
+                    value={maxCost}
+                    onChange={(e) => setMaxCost(e.target.value)}
+                    placeholder="No limit"
+                    className="font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
+                    Execution Time Ceiling (ms)
+                  </label>
+                  <Input
+                    type="number"
+                    min={500}
+                    step={1000}
+                    value={maxLatency}
+                    onChange={(e) => setMaxLatency(e.target.value)}
+                    placeholder="Provider timeout"
+                    className="font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12.5px] font-medium">Global System Instructions</span>
+                  <Switch
+                    checked={settings.globalSystemPromptEnabled}
+                    onChange={(globalSystemPromptEnabled) =>
+                      void updateSettings({ globalSystemPromptEnabled })
+                    }
+                    label="Enable global system instructions"
+                  />
+                </div>
+                <Textarea
+                  rows={3}
+                  value={globalPrompt}
+                  onChange={(e) => setGlobalPrompt(e.target.value)}
+                  placeholder="Instructions prepended across all conversations when enabled…"
+                />
+              </div>
+
+              <div className="flex justify-end">
+                <Button size="sm" variant="primary" onClick={() => void saveAiParams()}>
+                  <Save className="h-3.5 w-3.5" />
+                  Save AI Settings
+                </Button>
+              </div>
+            </section>
+          )}
+
+          {/* 4. PROVIDERS */}
+          {visibleCategories.includes('providers') && (
+            <section className="space-y-3">
+              <header className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
+                <div>
+                  <h2 className="text-[15px] font-semibold tracking-tight">Providers</h2>
+                  <p className="text-[12px] text-[var(--fg-muted)]">
+                    Connected inference servers and cloud API configurations.
+                  </p>
+                </div>
+                <Button size="xs" variant="primary" onClick={() => setSection('models')}>
+                  <SlidersHorizontal className="h-3 w-3" />
+                  Manage in Models &amp; Providers
+                </Button>
+              </header>
+
+              {providers.length === 0 ? (
+                <p className="py-4 text-[12.5px] text-[var(--fg-muted)]">
+                  No providers configured yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-[var(--border-hairline)] rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                  {providers.map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-[12px]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <ProviderGlyph kind={p.kind} size="sm" />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-medium">
+                            <span className="truncate">{p.name}</span>
+                            <StatusDot
+                              tone={
+                                !p.enabled
+                                  ? 'muted'
+                                  : p.status === 'ok'
+                                    ? 'ok'
+                                    : p.status === 'error'
+                                      ? 'danger'
+                                      : 'warn'
+                              }
+                            />
+                            <Badge tone={p.locality === 'local' ? 'ok' : 'accent'}>
+                              {p.locality}
+                            </Badge>
+                          </div>
+                          <div className="truncate font-mono text-[11px] text-[var(--fg-muted)]">
+                            {PROVIDER_CATALOG[p.kind].label} · {p.baseUrl}
+                          </div>
+                        </div>
+                      </div>
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        disabled={Boolean(testingIds[p.id])}
+                        onClick={() => void testProvider(p.id)}
+                      >
+                        <RefreshCw
+                          className={clsx('h-3 w-3', testingIds[p.id] && 'animate-spin')}
+                        />
+                        Verify
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 5. NETWORK */}
+          {visibleCategories.includes('network') && (
+            <section className="space-y-3">
+              <header className="border-b border-[var(--border-subtle)] pb-2">
+                <h2 className="text-[15px] font-semibold tracking-tight">Network</h2>
+                <p className="text-[12px] text-[var(--fg-muted)]">
+                  LAN endpoint permissions, SSRF protection and transient retry policies.
+                </p>
+              </header>
+
+              <SettingRow
+                title="Allow LAN Inference Endpoints"
+                description="Permit connections to RFC1918 / ULA private network hosts (e.g. 192.168.x.x). Link-local metadata addresses (169.254.0.0/16) and HTTP redirects are always blocked."
+              >
+                <Switch
+                  checked={settings.allowLanEndpoints}
+                  onChange={(allowLanEndpoints) => void updateSettings({ allowLanEndpoints })}
+                  label="Allow LAN endpoints"
+                />
+              </SettingRow>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
+                    Max Transient Retries (0–3)
+                  </label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={3}
+                    value={retries}
+                    onChange={(e) => setRetries(e.target.value)}
+                    className="font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
+                    Retry Backoff Delay (ms)
+                  </label>
+                  <Input
+                    type="number"
+                    min={100}
+                    max={10000}
+                    step={100}
+                    value={retryDelay}
+                    onChange={(e) => setRetryDelay(e.target.value)}
+                    className="font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <Button size="sm" variant="secondary" onClick={() => void saveNetworkPolicy()}>
+                  <Save className="h-3.5 w-3.5" />
+                  Save Network Settings
+                </Button>
+              </div>
+            </section>
+          )}
+
+          {/* 6. PRIVACY & APPLICATION MEMORY */}
+          {visibleCategories.includes('privacy') && (
+            <section className="space-y-3">
+              <header className="border-b border-[var(--border-subtle)] pb-2">
+                <h2 className="text-[15px] font-semibold tracking-tight">Privacy &amp; Memory</h2>
+                <p className="text-[12px] text-[var(--fg-muted)]">
+                  Hardware-level Local-only Mode and transparent user-controlled Application Memory.
+                </p>
+              </header>
+
+              <SettingRow
+                title="Strict Local-Only Mode"
+                description="Rejects every outbound socket connection that resolves to a public internet IP address at both pre-flight DNS and socket connect time."
+              >
+                <Switch
+                  checked={settings.localOnlyMode}
+                  onChange={(localOnlyMode) => void updateSettings({ localOnlyMode })}
+                  label="Enable Local-only Mode"
+                />
+              </SettingRow>
+
+              <SettingRow
+                title="Application Memory Injection"
+                description="Include enabled user-approved facts below in chat instructions. Stored strictly separately from conversation history."
+              >
+                <Switch
+                  checked={settings.memoryEnabled}
+                  onChange={(memoryEnabled) => void updateSettings({ memoryEnabled })}
+                  label="Enable Application Memory"
+                />
+              </SettingRow>
+
+              {/* Memory Manager */}
+              <div className="space-y-2.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] font-medium">
+                    Stored Memory Facts ({memoryItems.length})
+                  </span>
+                  {memoryItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void clearMemory()}
+                      className="text-[11px] text-[var(--danger)] hover:underline cursor-pointer"
+                    >
+                      Clear all memory
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <Input
+                    value={memKey}
+                    onChange={(e) => setMemKey(e.target.value)}
+                    placeholder="Key (e.g. Stack)"
+                    className="h-8 text-xs"
+                  />
+                  <div className="flex gap-1.5 sm:col-span-2">
+                    <Input
+                      value={memVal}
+                      onChange={(e) => setMemVal(e.target.value)}
+                      placeholder="Value (e.g. TypeScript, Electron, SQLite)"
+                      className="h-8 text-xs"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && memKey.trim() && memVal.trim()) {
+                          void createMemory({
+                            key: memKey.trim(),
+                            content: memVal.trim(),
+                            enabled: true
+                          })
+                          setMemKey('')
+                          setMemVal('')
+                        }
+                      }}
+                    />
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={!memKey.trim() || !memVal.trim()}
+                      onClick={() => {
+                        void createMemory({
+                          key: memKey.trim(),
+                          content: memVal.trim(),
+                          enabled: true
+                        })
+                        setMemKey('')
+                        setMemVal('')
+                      }}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+
+                {memoryItems.length > 0 && (
+                  <div className="divide-y divide-[var(--border-hairline)]">
+                    {memoryItems.map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex items-center justify-between gap-2 py-2 text-[12px]"
+                      >
+                        <div className="min-w-0 flex-1 truncate">
+                          <span className="font-medium text-[var(--fg-primary)]">{m.key}:</span>{' '}
+                          <span className="text-[var(--fg-secondary)]">{m.content}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Switch
+                            checked={m.enabled}
+                            onChange={(enabled) =>
+                              void updateMemory(m.id, {
+                                key: m.key,
+                                content: m.content,
+                                enabled
+                              })
+                            }
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void deleteMemory(m.id)}
+                            className="text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* 7. STORAGE */}
+          {visibleCategories.includes('storage') && (
+            <section className="space-y-3">
+              <header className="border-b border-[var(--border-subtle)] pb-2">
+                <h2 className="text-[15px] font-semibold tracking-tight">Storage</h2>
+                <p className="text-[12px] text-[var(--fg-muted)]">
+                  Local SQLite database paths, prompt collection export and conversation deletion.
+                </p>
+              </header>
+
+              <SettingRow
+                title="Local Database File"
+                description={appInfo?.dbPath ?? 'SQLite WAL database'}
+              >
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void ipcInvoke('app:openDataDir')}
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  Open Folder
+                </Button>
+              </SettingRow>
+
+              <SettingRow
+                title="Export Prompt Templates"
+                description="Download all starter and custom prompt templates as a portable JSON bundle."
+              >
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={async () => {
+                    const data = await exportPrompts()
+                    const blob = new Blob([JSON.stringify(data, null, 2)], {
+                      type: 'application/json'
+                    })
+                    const url = URL.createObjectURL(blob)
+                    const a = document.createElement('a')
+                    a.href = url
+                    a.download = `lokos-prompts-${new Date().toISOString().slice(0, 10)}.json`
+                    a.click()
+                    URL.revokeObjectURL(url)
+                  }}
+                >
+                  Export JSON
+                </Button>
+              </SettingRow>
+
+              <SettingRow
+                title={`Delete All Conversations (${conversations.length})`}
+                description="Permanently remove every conversation and message attachment from SQLite."
+              >
+                {confirmPurgeChats ? (
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="danger"
+                      onClick={async () => {
+                        for (const c of conversations) {
+                          await deleteConversation(c.id)
+                        }
+                        setConfirmPurgeChats(false)
+                        pushToast('info', 'Deleted all conversations')
+                      }}
+                    >
+                      Confirm Purge
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setConfirmPurgeChats(false)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={conversations.length === 0}
+                    onClick={() => setConfirmPurgeChats(true)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete All
+                  </Button>
+                )}
+              </SettingRow>
+            </section>
+          )}
+
+          {/* 8. ADVANCED */}
+          {visibleCategories.includes('advanced') && (
+            <section className="space-y-3">
+              <header className="border-b border-[var(--border-subtle)] pb-2">
+                <h2 className="text-[15px] font-semibold tracking-tight">Advanced &amp; Security</h2>
+                <p className="text-[12px] text-[var(--fg-muted)]">
+                  OS credential encryption status, sandbox invariants and redacted audit log.
+                </p>
+              </header>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-[12px]">
+                <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                  <div className="text-[11px] text-[var(--fg-muted)]">OS Keystore</div>
+                  <div className="mt-1 flex items-center gap-1.5 font-mono font-medium">
+                    <span>{security?.backend ?? 'unknown'}</span>
+                    <Badge tone={security?.encryptionAvailable ? 'ok' : 'danger'}>
+                      {security?.encryptionAvailable ? 'Active' : 'Off'}
+                    </Badge>
+                  </div>
+                </div>
+                <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                  <div className="text-[11px] text-[var(--fg-muted)]">SQLite Schema</div>
+                  <div className="mt-1 font-mono font-medium">
+                    WAL · Migration v{appInfo?.schemaVersion ?? 3}
+                  </div>
+                </div>
+                <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                  <div className="text-[11px] text-[var(--fg-muted)]">Renderer Isolation</div>
+                  <div className="mt-1 font-mono font-medium text-[var(--ok)]">
+                    Sandboxed + CSP
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                <div className="border-b border-[var(--border-hairline)] px-3.5 py-2 text-[11.5px] font-medium text-[var(--fg-secondary)]">
+                  Redacted Activity Audit Log ({activity.length})
+                </div>
+                <div className="max-h-56 divide-y divide-[var(--border-hairline)] overflow-y-auto px-3.5 text-[11.5px]">
+                  {activity.length === 0 ? (
+                    <p className="py-4 text-[var(--fg-muted)]">No audit events recorded.</p>
+                  ) : (
+                    activity.slice(0, 25).map((a) => (
+                      <div key={a.id} className="flex items-start justify-between gap-3 py-2">
+                        <span
+                          className={clsx(
+                            'shrink-0 font-mono text-[11px]',
+                            a.ok ? 'text-[var(--ok)]' : 'text-[var(--danger)]'
+                          )}
+                        >
+                          {a.kind}
+                        </span>
+                        <span className="flex-1 text-[var(--fg-secondary)] break-words">
+                          {a.message}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
