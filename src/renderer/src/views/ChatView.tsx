@@ -12,6 +12,7 @@ import {
   FileCode2,
   FolderPlus,
   HardDrive,
+  Loader2,
   Mic,
   MicOff,
   Minimize2,
@@ -1134,29 +1135,38 @@ function DocumentTurn({
 }
 
 function SpeakMessageButton({ content }: { content: string }) {
-  const [speaking, setSpeaking] = useState(false)
+  const [speakState, setSpeakState] = useState<'idle' | 'buffering' | 'playing'>('idle')
   const ttsVoiceId = useAppStore((s) => s.settings.ttsVoiceId)
   const ttsRate = useAppStore((s) => s.settings.ttsRate)
   return (
     <IconButton
       size="sm"
-      title={speaking ? 'Stop speaking' : 'Read response aloud'}
+      title={
+        speakState === 'playing'
+          ? 'Stop speaking'
+          : speakState === 'buffering'
+            ? 'Buffering speech… (click to cancel)'
+            : 'Read response aloud'
+      }
       onClick={() => {
-        if (speaking) {
+        if (speakState !== 'idle') {
           stopSpeaking()
-          setSpeaking(false)
+          setSpeakState('idle')
         } else {
-          setSpeaking(true)
+          setSpeakState('buffering')
           speakText(content, {
             voiceId: ttsVoiceId,
             rate: ttsRate,
-            onEnd: () => setSpeaking(false)
+            onStart: () => setSpeakState('playing'),
+            onEnd: () => setSpeakState('idle')
           })
         }
       }}
     >
-      {speaking ? (
+      {speakState === 'playing' ? (
         <VolumeX className="h-3.25 w-3.25 text-[var(--violet)]" />
+      ) : speakState === 'buffering' ? (
+        <Loader2 className="h-3.25 w-3.25 animate-spin text-[var(--accent)]" />
       ) : (
         <Volume2 className="h-3.25 w-3.25" />
       )}

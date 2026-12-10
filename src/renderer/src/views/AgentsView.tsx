@@ -177,6 +177,7 @@ export function AgentsView() {
   const [transcribing, setTranscribing] = useState(false)
   const [audioLevel, setAudioLevel] = useState(0)
   const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null)
+  const [speakingTurnBuffering, setSpeakingTurnBuffering] = useState(false)
   const [liveHandsFree, setLiveHandsFree] = useState(false)
   const [voiceMenuOpen, setVoiceMenuOpen] = useState(false)
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([])
@@ -398,11 +399,14 @@ export function AgentsView() {
       const shouldSpeak = Boolean(activeAgent.voiceAutoSpeak || liveHandsFreeRef.current)
       if (replyText && shouldSpeak) {
         setSpeakingTurnId('live')
+        setSpeakingTurnBuffering(true)
         speakText(replyText, {
           voiceId: selectedVoiceId,
           rate: speechRate,
+          onStart: () => setSpeakingTurnBuffering(false),
           onEnd: () => {
             setSpeakingTurnId(null)
+            setSpeakingTurnBuffering(false)
             if (fromLiveLoop && liveHandsFreeRef.current) {
               void beginListening(true)
             }
@@ -510,6 +514,7 @@ export function AgentsView() {
       setRecording(false)
       stopSpeaking()
       setSpeakingTurnId(null)
+      setSpeakingTurnBuffering(false)
       return
     }
     if (providers.filter((p) => p.enabled).length === 0) {
@@ -1237,21 +1242,33 @@ export function AgentsView() {
                                   if (speakingTurnId === turn.id) {
                                     stopSpeaking()
                                     setSpeakingTurnId(null)
+                                    setSpeakingTurnBuffering(false)
                                   } else {
                                     setSpeakingTurnId(turn.id)
+                                    setSpeakingTurnBuffering(true)
                                     speakText(turn.content, {
                                       voiceId: selectedVoiceId,
                                       rate: speechRate,
-                                      onEnd: () => setSpeakingTurnId(null)
+                                      onStart: () => setSpeakingTurnBuffering(false),
+                                      onEnd: () => {
+                                        setSpeakingTurnId(null)
+                                        setSpeakingTurnBuffering(false)
+                                      }
                                     })
                                   }
                                 }}
                                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
                               >
                                 {speakingTurnId === turn.id ? (
-                                  <>
-                                    <VolumeX className="h-3 w-3 text-[var(--violet)]" /> Stop
-                                  </>
+                                  speakingTurnBuffering ? (
+                                    <>
+                                      <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" /> Buffering…
+                                    </>
+                                  ) : (
+                                    <>
+                                      <VolumeX className="h-3 w-3 text-[var(--violet)]" /> Stop
+                                    </>
+                                  )
                                 ) : (
                                   <>
                                     <Volume2 className="h-3 w-3" /> Speak

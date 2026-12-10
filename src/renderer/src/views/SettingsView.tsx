@@ -649,88 +649,93 @@ export function SettingsView() {
 
               <SettingRow
                 title="Human Voice Output (Chat & Agents)"
-                description="Choose from 30 natural human neural voices ($0 free), connected OpenAI/local studio voices, or offline OS voices."
+                description="Choose from 30 natural human neural voices ($0 free), connected OpenAI/local studio voices, or offline OS voices (0ms instant delay)."
               >
-                <div className="flex flex-wrap items-center gap-2">
-                  <Select
-                    value={settings.ttsVoiceId || 'neural:en-US-AvaMultilingualNeural'}
-                    onChange={(e) => {
-                      stopSpeaking()
-                      setPreviewingVoice(false)
-                      void updateSettings({ ttsVoiceId: e.target.value })
-                    }}
-                    className="w-64"
-                  >
-                    {neuralVoices.length > 0 && (
-                      <optgroup label="Human Neural Voices ($0 Free)">
-                        {neuralVoices.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {studioVoices.length > 0 && (
-                      <optgroup label="OpenAI / Studio Voices">
-                        {studioVoices.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    <optgroup label="System OS Voices (Offline)">
-                      <option value="system:default">System Default Voice</option>
-                      {sysVoices.map((v) => (
-                        <option key={v.voiceURI} value={`system:${v.voiceURI}`}>
-                          {v.name} ({v.lang})
-                        </option>
-                      ))}
-                    </optgroup>
-                  </Select>
-                  <Select
-                    aria-label="Speech speed"
-                    value={String(settings.ttsRate ?? 1)}
-                    onChange={(e) => void updateSettings({ ttsRate: Number(e.target.value) })}
-                    className="w-22"
-                  >
-                    <option value="0.85">0.85×</option>
-                    <option value="0.95">0.95×</option>
-                    <option value="1">1.00×</option>
-                    <option value="1.05">1.05×</option>
-                    <option value="1.15">1.15×</option>
-                    <option value="1.25">1.25×</option>
-                  </Select>
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    onClick={() => {
-                      if (previewingVoice) {
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select
+                      value={settings.ttsVoiceId || 'neural:en-US-AvaMultilingualNeural'}
+                      onChange={(e) => {
                         stopSpeaking()
                         setPreviewingVoice(false)
-                      } else {
-                        const vid = settings.ttsVoiceId || 'neural:en-US-AvaMultilingualNeural'
-                        const matched = ttsVoices.find((v) => v.id === vid)
-                        setPreviewingVoice(true)
-                        previewVoice({
-                          voiceId: vid,
-                          voiceLabel: matched?.label,
-                          rate: settings.ttsRate ?? 1.0,
-                          onEnd: () => setPreviewingVoice(false)
-                        })
-                      }
-                    }}
-                  >
-                    {previewingVoice ? (
-                      <>
-                        <Square className="h-3 w-3" /> Stop
-                      </>
-                    ) : (
-                      <>
-                        <Volume2 className="h-3.25 w-3.25" /> Preview
-                      </>
-                    )}
-                  </Button>
+                        void updateSettings({ ttsVoiceId: e.target.value })
+                      }}
+                      className="w-64"
+                    >
+                      {neuralVoices.length > 0 && (
+                        <optgroup label="Human Neural Voices ($0 Free)">
+                          {neuralVoices.map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {studioVoices.length > 0 && (
+                        <optgroup label="OpenAI / Studio Voices">
+                          {studioVoices.map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      <optgroup label="System OS Voices (Offline · Instant 0ms)">
+                        <option value="system:default">System Default Voice (Instant)</option>
+                        {sysVoices.map((v) => (
+                          <option key={v.voiceURI} value={`system:${v.voiceURI}`}>
+                            {v.name} ({v.lang})
+                          </option>
+                        ))}
+                      </optgroup>
+                    </Select>
+                    <Select
+                      aria-label="Speech speed"
+                      value={String(settings.ttsRate ?? 1)}
+                      onChange={(e) => void updateSettings({ ttsRate: Number(e.target.value) })}
+                      className="w-22"
+                    >
+                      <option value="0.85">0.85×</option>
+                      <option value="0.95">0.95×</option>
+                      <option value="1">1.00×</option>
+                      <option value="1.05">1.05×</option>
+                      <option value="1.15">1.15×</option>
+                      <option value="1.25">1.25×</option>
+                    </Select>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => {
+                        if (previewingVoice) {
+                          stopSpeaking()
+                          setPreviewingVoice(false)
+                        } else {
+                          const vid = settings.ttsVoiceId || 'neural:en-US-AvaMultilingualNeural'
+                          const matched = ttsVoices.find((v) => v.id === vid)
+                          setPreviewingVoice(true)
+                          previewVoice({
+                            voiceId: vid,
+                            voiceLabel: matched?.label,
+                            rate: settings.ttsRate ?? 1.0,
+                            onEnd: () => setPreviewingVoice(false)
+                          })
+                        }
+                      }}
+                    >
+                      {previewingVoice ? (
+                        <>
+                          <Square className="h-3 w-3" /> Stop
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="h-3.25 w-3.25" /> Preview
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                  <p className="text-[11px] text-[var(--fg-muted)]">
+                    Tip: System OS Voices start in &lt;50ms with zero network latency. For local neural speech, connect Kokoro or Piper via a local OpenAI-compatible endpoint.
+                  </p>
                 </div>
               </SettingRow>
 

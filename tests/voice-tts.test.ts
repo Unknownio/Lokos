@@ -12,6 +12,7 @@ import { ActivityService } from '../src/main/services/activity-service'
 import { ProviderService } from '../src/main/services/provider-service'
 import { SettingsService } from '../src/main/services/settings-service'
 import { HUMAN_NEURAL_VOICES, VoiceTtsService } from '../src/main/services/voice-tts-service'
+import { splitIntoSpeechChunks } from '../src/shared/voice-utils'
 
 const testCipher: SecretCipher = {
   isAvailable: () => true,
@@ -165,5 +166,23 @@ describe('Human Neural & Studio Text-to-Speech Service', () => {
     })
 
     db.close()
+  })
+
+  it('progressively chunks sentences with fast initial start while preserving filenames & decimals', () => {
+    const text =
+      'Sure, here is how you fix the issue. First, inspect package.json version 1.2 to verify node.js 22.5 is supported. Next, run npm install. Finally, check that localhost:3000 responds.'
+    const chunks = splitIntoSpeechChunks(text)
+
+    // Chunk 0 must be short (<120 chars) for instant speech start
+    expect(chunks.length).toBeGreaterThanOrEqual(2)
+    expect(chunks[0]!.length).toBeLessThanOrEqual(120)
+    expect(chunks[0]).toBe('Sure, here is how you fix the issue.')
+
+    // Filenames like package.json and decimals like 1.2 must remain intact
+    const joined = chunks.join(' ')
+    expect(joined).toContain('package.json')
+    expect(joined).toContain('1.2')
+    expect(joined).toContain('node.js')
+    expect(joined).toContain('22.5')
   })
 })

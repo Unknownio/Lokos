@@ -339,7 +339,7 @@ async function defaultNeuralSynthesize(
 
 export class VoiceTtsService {
   private readonly cache = new Map<string, string>()
-  private readonly maxCacheEntries = 24
+  private readonly maxCacheEntries = 256
   private readonly neuralSynth: NeuralSynthesizeFn
 
   constructor(
@@ -436,7 +436,7 @@ export class VoiceTtsService {
     }
 
     const rateKey = rateToSsmlPercent(rate)
-    const cacheKey = trimmed.length <= 420 ? `${voiceId}|${rateKey}|${trimmed}` : null
+    const cacheKey = trimmed.length <= 800 ? `${voiceId}|${rateKey}|${trimmed}` : null
     if (cacheKey && this.cache.has(cacheKey)) {
       const cached = this.cache.get(cacheKey)!
       // Refresh LRU order
