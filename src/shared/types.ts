@@ -481,6 +481,10 @@ export interface AppSettings {
   checkUpdatesOnStartup: boolean
   /** Auto-compact conversation or agent context when uncompacted history exceeds this token threshold (null = manual only). */
   autoCompactThresholdTokens: number | null
+  /** Selected Text-to-Speech voice ID (e.g. 'neural:en-US-AvaMultilingualNeural', 'openai:<configId>:nova', 'system:<voiceURI>', or 'system:default'). */
+  ttsVoiceId: string
+  /** Preferred Text-to-Speech playback speed multiplier (0.75 - 1.5). */
+  ttsRate: number
 }
 
 export type UpdateCheckState =
@@ -724,4 +728,30 @@ export interface WorkspaceFolderSnapshotDTO {
   folderName: string
   fileCount: number
   summaryMarkdown: string
+}
+
+/* ---------- Human Neural & Provider Text-to-Speech Voices ---------- */
+
+export type TtsVoiceEngine = 'neural' | 'openai' | 'system'
+
+export interface TtsVoiceDTO {
+  /** Globally unique selector ID, e.g. 'neural:en-US-AvaMultilingualNeural' or 'openai:<configId>:nova' */
+  id: string
+  engine: TtsVoiceEngine
+  voiceName: string
+  label: string
+  gender: 'Female' | 'Male' | 'Neutral'
+  accent: string
+  style: string
+  locale: string
+  isFree: boolean
+  locality: ProviderLocality
+  providerName: string
+}
+
+export interface TtsSynthesizeResultDTO {
+  audioBase64: string
+  mimeType: string
+  voiceId: string
+  engine: 'neural' | 'openai'
 }

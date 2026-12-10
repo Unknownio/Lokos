@@ -62,6 +62,7 @@ import {
 import { ipcInvoke, ipcOn } from '../lib/ipc-client'
 import {
   listSystemVoices,
+  previewVoice,
   speakText,
   startVoiceCapture,
   stopSpeaking,
@@ -116,6 +117,8 @@ export function AgentsView() {
   const providers = useAppStore((s) => s.providers)
   const registryModels = useAppStore((s) => s.registryModels)
   const settings = useAppStore((s) => s.settings)
+  const ttsVoices = useAppStore((s) => s.ttsVoices)
+  const updateSettings = useAppStore((s) => s.updateSettings)
   const agentTools = useAppStore((s) => s.agentTools)
   const agents = useAppStore((s) => s.agents)
   const selectedAgentId = useAppStore((s) => s.selectedAgentId)
@@ -177,8 +180,25 @@ export function AgentsView() {
   const [liveHandsFree, setLiveHandsFree] = useState(false)
   const [voiceMenuOpen, setVoiceMenuOpen] = useState(false)
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([])
-  const [selectedVoiceURI, setSelectedVoiceURI] = useState<string>('')
-  const [speechRate, setSpeechRate] = useState<number>(1.05)
+  const [previewingVoice, setPreviewingVoice] = useState(false)
+
+  const selectedVoiceId = settings.ttsVoiceId || 'neural:en-US-AvaMultilingualNeural'
+  const speechRate = settings.ttsRate ?? 1.0
+
+  const neuralVoices = useMemo(
+    () => ttsVoices.filter((v) => v.engine === 'neural'),
+    [ttsVoices]
+  )
+  const studioVoices = useMemo(
+    () => ttsVoices.filter((v) => v.engine === 'openai'),
+    [ttsVoices]
+  )
+  const activeVoiceShortName = useMemo(() => {
+    const matched = ttsVoices.find((v) => v.id === selectedVoiceId)
+    if (matched) return matched.label.split('—')[0]?.trim() ?? 'Voice'
+    if (selectedVoiceId.startsWith('system:')) return 'System'
+    return 'Ava'
+  }, [ttsVoices, selectedVoiceId])
 
   const voiceSessionRef = useRef<ActiveVoiceSession | null>(null)
   const liveHandsFreeRef = useRef(false)
@@ -379,7 +399,7 @@ export function AgentsView() {
       if (replyText && shouldSpeak) {
         setSpeakingTurnId('live')
         speakText(replyText, {
-          voiceURI: selectedVoiceURI || undefined,
+          voiceId: selectedVoiceId,
           rate: speechRate,
           onEnd: () => {
             setSpeakingTurnId(null)
@@ -392,7 +412,7 @@ export function AgentsView() {
         void beginListening(true)
       }
     },
-    [activeAgent, executeAgentTurn, selectedVoiceURI, speechRate]
+    [activeAgent, executeAgentTurn, selectedVoiceId, speechRate]
   )
 
   const beginListening = useCallback(
@@ -800,22 +820,22 @@ export function AgentsView() {
                     ) : (
                       <VolumeX className="h-3.25 w-3.25" />
                     )}
-                    <span>Speak</span>
+                    <span>Speak · {activeVoiceShortName}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setVoiceMenuOpen((v) => !v)}
-                    title="Voice & speed settings"
+                    title="Choose human voice & speed"
                     className="inline-flex h-7 items-center border-l border-[var(--border-hairline)] px-1.5 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
                   >
                     <ChevronDown className="h-3 w-3" />
                   </button>
 
                   {voiceMenuOpen && (
-                    <div className="animate-popover absolute left-0 top-full z-40 mt-1.5 w-72 space-y-2.5 rounded-[9px] border border-[var(--border-strong)] bg-[var(--bg-popover)] p-3 text-[11.5px] shadow-[var(--shadow-popover)]">
+                    <div className="animate-popover absolute left-0 top-full z-40 mt-1.5 w-80 space-y-2.5 rounded-[9px] border border-[var(--border-strong)] bg-[var(--bg-popover)] p-3 text-[11.5px] shadow-[var(--shadow-popover)]">
                       <div className="flex items-center justify-between">
                         <span className="font-semibold text-[var(--fg-primary)]">
-                          Voice Output Settings
+                          Human Voice &amp; Speed
                         </span>
                         <button
                           type="button"
@@ -826,20 +846,75 @@ export function AgentsView() {
                         </button>
                       </div>
                       <div>
-                        <label className="mb-1 block text-[10.5px] text-[var(--fg-muted)]">
-                          System Voice
-                        </label>
+                        <div className="mb-1 flex items-center justify-between">
+                          <label className="text-[10.5px] text-[var(--fg-muted)]">
+                            Voice ({neuralVoices.length + studioVoices.length} human + {voices.length} OS)
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (previewingVoice) {
+                                stopSpeaking()
+                                setPreviewingVoice(false)
+                              } else {
+                                const matched = ttsVoices.find((v) => v.id === selectedVoiceId)
+                                setPreviewingVoice(true)
+                                previewVoice({
+                                  voiceId: selectedVoiceId,
+                                  voiceLabel: matched?.label ?? activeVoiceShortName,
+                                  rate: speechRate,
+                                  onEnd: () => setPreviewingVoice(false)
+                                })
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                          >
+                            {previewingVoice ? (
+                              <>
+                                <Square className="h-2.5 w-2.5" /> Stop
+                              </>
+                            ) : (
+                              <>
+                                <Volume2 className="h-2.75 w-2.75" /> Preview
+                              </>
+                            )}
+                          </button>
+                        </div>
                         <Select
-                          value={selectedVoiceURI}
-                          onChange={(e) => setSelectedVoiceURI(e.target.value)}
+                          value={selectedVoiceId}
+                          onChange={(e) => {
+                            stopSpeaking()
+                            setPreviewingVoice(false)
+                            void updateSettings({ ttsVoiceId: e.target.value })
+                          }}
                           className="h-7.5 text-[11px]"
                         >
-                          <option value="">System Default Voice</option>
-                          {voices.map((v) => (
-                            <option key={v.voiceURI} value={v.voiceURI}>
-                              {v.name} ({v.lang})
-                            </option>
-                          ))}
+                          {neuralVoices.length > 0 && (
+                            <optgroup label="Human Neural Voices ($0 Free)">
+                              {neuralVoices.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {v.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {studioVoices.length > 0 && (
+                            <optgroup label="OpenAI / Studio Voices">
+                              {studioVoices.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {v.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          <optgroup label="System OS Voices (Offline)">
+                            <option value="system:default">System Default Voice</option>
+                            {voices.map((v) => (
+                              <option key={v.voiceURI} value={`system:${v.voiceURI}`}>
+                                {v.name} ({v.lang})
+                              </option>
+                            ))}
+                          </optgroup>
                         </Select>
                       </div>
                       <div>
@@ -848,11 +923,13 @@ export function AgentsView() {
                         </label>
                         <input
                           type="range"
-                          min={0.85}
+                          min={0.8}
                           max={1.45}
                           step={0.05}
                           value={speechRate}
-                          onChange={(e) => setSpeechRate(Number(e.target.value))}
+                          onChange={(e) =>
+                            void updateSettings({ ttsRate: Number(e.target.value) })
+                          }
                           className="w-full accent-[var(--accent)]"
                         />
                       </div>
@@ -1163,7 +1240,7 @@ export function AgentsView() {
                                   } else {
                                     setSpeakingTurnId(turn.id)
                                     speakText(turn.content, {
-                                      voiceURI: selectedVoiceURI || undefined,
+                                      voiceId: selectedVoiceId,
                                       rate: speechRate,
                                       onEnd: () => setSpeakingTurnId(null)
                                     })

@@ -40,6 +40,7 @@ import type {
   ScreenFrameDTO,
   SecurityStatus,
   StreamEvent,
+  TtsVoiceDTO,
   UpdateStatusDTO
 } from '@shared/types'
 import { ipcInvoke } from '../lib/ipc-client'
@@ -138,6 +139,7 @@ interface AppState {
   selectedComparisonRun: ComparisonRunDTO | null
   activeComparison: ActiveComparisonState | null
   agentTools: AgentToolDescriptor[]
+  ttsVoices: TtsVoiceDTO[]
   agents: AgentDTO[]
   selectedAgentId: string | null
   agentRuns: AgentRunSummaryDTO[]
@@ -192,6 +194,7 @@ interface AppState {
   bootstrap: () => Promise<void>
   reloadActivity: () => Promise<void>
   reloadRegistry: () => Promise<void>
+  reloadTtsVoices: () => Promise<void>
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>
 
   /* Providers */
@@ -367,7 +370,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     routerMaxCostUsd: null,
     routerMaxLatencyMs: null,
     checkUpdatesOnStartup: true,
-    autoCompactThresholdTokens: 24000
+    autoCompactThresholdTokens: 24000,
+    ttsVoiceId: 'neural:en-US-AvaMultilingualNeural',
+    ttsRate: 1.0
   },
   providers: [],
   modelsByConfig: {},
@@ -383,6 +388,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedComparisonRun: null,
   activeComparison: null,
   agentTools: [],
+  ttsVoices: [],
   agents: [],
   selectedAgentId: null,
   agentRuns: [],
@@ -517,7 +523,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         activity,
         updateStatus,
         agentTools,
-        agents
+        agents,
+        ttsVoices
       ] = await Promise.all([
         ipcInvoke('app:info'),
         ipcInvoke('app:securityStatus'),
@@ -533,7 +540,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         ipcInvoke('activity:recent', { limit: 40 }),
         ipcInvoke('updates:status'),
         ipcInvoke('agents:tools'),
-        ipcInvoke('agents:list')
+        ipcInvoke('agents:list'),
+        ipcInvoke('voice:voices')
       ])
       applyThemeToDom(settings.theme)
       const cachedEntries = await Promise.all(
@@ -598,6 +606,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         comparisonRuns,
         selectedComparisonRun: comparisonRuns[0] ?? null,
         agentTools,
+        ttsVoices,
         agents,
         selectedAgentId: initialAgentId,
         agentRuns,
@@ -615,6 +624,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const activity = await ipcInvoke('activity:recent', { limit: 40 })
       set({ activity })
+    } catch {
+      // non-fatal
+    }
+  },
+
+  async reloadTtsVoices() {
+    try {
+      const ttsVoices = await ipcInvoke('voice:voices')
+      set({ ttsVoices })
     } catch {
       // non-fatal
     }
@@ -670,6 +688,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const settings = await ipcInvoke('settings:update', patch)
     applyThemeToDom(settings.theme)
     set({ settings })
+    if (patch.localOnlyMode !== undefined) {
+      void get().reloadTtsVoices()
+    }
     void get().reloadActivity()
   },
 
@@ -680,6 +701,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const providers = await ipcInvoke('providers:list')
     set({ providers, selectedProviderId: created.id })
     void get().reloadRegistry()
+    void get().reloadTtsVoices()
     void get().reloadActivity()
     get().pushToast('ok', `Added provider “${created.name}”`)
     return created
@@ -691,6 +713,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const cached = await ipcInvoke('providers:models', { id, refresh: false })
     set((st) => ({ providers, modelsByConfig: { ...st.modelsByConfig, [id]: cached } }))
     void get().reloadRegistry()
+    void get().reloadTtsVoices()
     void get().reloadActivity()
     get().pushToast('ok', `Saved “${updated.name}”`)
     return updated
@@ -715,6 +738,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     })
     void get().reloadRegistry()
+    void get().reloadTtsVoices()
     void get().reloadActivity()
     get().pushToast('info', `Removed “${target?.name ?? 'provider'}”`)
   },

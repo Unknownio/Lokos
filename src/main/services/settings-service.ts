@@ -20,7 +20,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   routerMaxCostUsd: null,
   routerMaxLatencyMs: null,
   checkUpdatesOnStartup: true,
-  autoCompactThresholdTokens: 24000
+  autoCompactThresholdTokens: 24000,
+  ttsVoiceId: 'neural:en-US-AvaMultilingualNeural',
+  ttsRate: 1.0
 }
 
 function isCompatibleValue(key: keyof AppSettings, val: unknown): boolean {
@@ -44,6 +46,10 @@ function isCompatibleValue(key: keyof AppSettings, val: unknown): boolean {
       return typeof val === 'boolean'
     case 'globalSystemPrompt':
       return typeof val === 'string'
+    case 'ttsVoiceId':
+      return typeof val === 'string' && val.length > 0 && val.length <= 240
+    case 'ttsRate':
+      return typeof val === 'number' && Number.isFinite(val) && val >= 0.5 && val <= 2.0
     case 'defaultConfigId':
     case 'defaultModelId':
       return val === null || typeof val === 'string'

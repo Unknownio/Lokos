@@ -37,6 +37,8 @@ import type {
   AgentToolDescriptor,
   ScreenCaptureSourceDTO,
   ScreenFrameDTO,
+  TtsSynthesizeResultDTO,
+  TtsVoiceDTO,
   WorkspaceFileIndexStatusDTO,
   WorkspaceFolderSnapshotDTO
 } from './types'
@@ -268,6 +270,15 @@ export interface IpcInvokeMap {
     }
     res: { text: string; providerName: string }
   }
+  'voice:voices': { req: void; res: TtsVoiceDTO[] }
+  'voice:synthesize': {
+    req: {
+      text: string
+      voiceId?: string | null
+      rate?: number
+    }
+    res: TtsSynthesizeResultDTO
+  }
 
   'activity:recent': { req: { limit: number }; res: ActivityEntry[] }
 }
@@ -399,6 +410,8 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'screen:sources',
   'screen:capture',
   'voice:transcribe',
+  'voice:voices',
+  'voice:synthesize',
   'activity:recent'
 ]
 

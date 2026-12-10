@@ -170,7 +170,9 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
       routerMaxCostUsd: z.number().min(0).max(1000).nullable().optional(),
       routerMaxLatencyMs: z.number().int().min(500).max(3_600_000).nullable().optional(),
       checkUpdatesOnStartup: z.boolean().optional(),
-      autoCompactThresholdTokens: z.number().int().min(2000).max(1_000_000).nullable().optional()
+      autoCompactThresholdTokens: z.number().int().min(2000).max(1_000_000).nullable().optional(),
+      ttsVoiceId: z.string().min(1).max(240).optional(),
+      ttsRate: z.number().min(0.5).max(2.0).optional()
     })
     .strict(),
 
@@ -425,6 +427,14 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
       audioBase64: z.string().min(16).max(25 * 1024 * 1024),
       mimeType: z.string().min(3).max(80),
       configId: uuid.nullable().optional()
+    })
+    .strict(),
+  'voice:voices': none,
+  'voice:synthesize': z
+    .object({
+      text: z.string().min(1).max(5_000),
+      voiceId: z.string().min(1).max(240).nullable().optional(),
+      rate: z.number().min(0.5).max(2.0).optional()
     })
     .strict(),
 

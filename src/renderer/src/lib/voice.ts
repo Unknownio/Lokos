@@ -1,10 +1,11 @@
 import { ipcInvoke } from './ipc-client'
 
-/* ==================== Text-to-Speech (Voice Output) ==================== */
+/* ==================== Text-to-Speech (Human Neural + Provider + System Voices) ==================== */
 
 export function cleanTextForSpeech(markdown: string): string {
   return markdown
     .replace(/<(?:lokos_)?tool_call>[\s\S]*?<\/(?:lokos_)?tool_call>/gi, '')
+    .replace(/<memory_check>[\s\S]*?<\/memory_check>/gi, '')
     .replace(/```[\s\S]*?```/g, ' Code snippet shown on screen. ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
@@ -20,40 +21,263 @@ export function listSystemVoices(): SpeechSynthesisVoice[] {
   return window.speechSynthesis.getVoices()
 }
 
-export function stopSpeaking(): void {
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    window.speechSynthesis.cancel()
+let activeSpeechGen = 0
+let activeAudioEl: HTMLAudioElement | null = null
+let activeBlobUrl: string | null = null
+
+function releaseActiveAudio(): void {
+  if (activeAudioEl) {
+    try {
+      activeAudioEl.onended = null
+      activeAudioEl.onerror = null
+      activeAudioEl.pause()
+      activeAudioEl.removeAttribute('src')
+    } catch {
+      // ignore
+    }
+    activeAudioEl = null
   }
+  if (activeBlobUrl) {
+    try {
+      URL.revokeObjectURL(activeBlobUrl)
+    } catch {
+      // ignore
+    }
+    activeBlobUrl = null
+  }
+}
+
+export function stopSpeaking(): void {
+  activeSpeechGen++
+  releaseActiveAudio()
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel()
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function splitIntoSpeechChunks(text: string, maxChunkLen = 720): string[] {
+  const trimmed = text.slice(0, 3600).trim()
+  if (!trimmed) return []
+  if (trimmed.length <= maxChunkLen) return [trimmed]
+
+  const sentences = trimmed.match(/[^.!?;\n]+[.!?;\n]+|[^.!?;\n]+$/g) ?? [trimmed]
+  const chunks: string[] = []
+  let cur = ''
+
+  for (const rawSentence of sentences) {
+    const s = rawSentence.trim()
+    if (!s) continue
+    if (!cur) {
+      if (s.length <= maxChunkLen) {
+        cur = s
+      } else {
+        for (let i = 0; i < s.length; i += maxChunkLen) {
+          chunks.push(s.slice(i, i + maxChunkLen).trim())
+        }
+      }
+    } else if (cur.length + 1 + s.length <= maxChunkLen) {
+      cur = `${cur} ${s}`
+    } else {
+      chunks.push(cur)
+      cur = s.length <= maxChunkLen ? s : ''
+      if (!cur) {
+        for (let i = 0; i < s.length; i += maxChunkLen) {
+          chunks.push(s.slice(i, i + maxChunkLen).trim())
+        }
+      }
+    }
+  }
+  if (cur) chunks.push(cur)
+  return chunks.filter(Boolean)
+}
+
+function base64ToBlobUrl(base64: string, mimeType: string): string {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  const blob = new Blob([bytes], { type: mimeType || 'audio/mpeg' })
+  return URL.createObjectURL(blob)
+}
+
+function speakViaSystemSynthesis(
+  cleanedText: string,
+  opts: {
+    systemVoiceURI?: string
+    rate: number
+    gen: number
+    onEnd?: () => void
+  }
+): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    if (opts.gen === activeSpeechGen) opts.onEnd?.()
+    return
+  }
+  const utter = new SpeechSynthesisUtterance(cleanedText.slice(0, 2600))
+  utter.rate = opts.rate
+  if (opts.systemVoiceURI && opts.systemVoiceURI !== 'default') {
+    const matched = window.speechSynthesis
+      .getVoices()
+      .find((v) => v.voiceURI === opts.systemVoiceURI)
+    if (matched) utter.voice = matched
+  }
+  utter.onend = () => {
+    if (opts.gen === activeSpeechGen) opts.onEnd?.()
+  }
+  utter.onerror = () => {
+    if (opts.gen === activeSpeechGen) opts.onEnd?.()
+  }
+  window.speechSynthesis.speak(utter)
+}
+
+async function playAudioBase64(
+  audioBase64: string,
+  mimeType: string,
+  gen: number
+): Promise<boolean> {
+  if (gen !== activeSpeechGen) return false
+  releaseActiveAudio()
+  const blobUrl = base64ToBlobUrl(audioBase64, mimeType)
+  activeBlobUrl = blobUrl
+  const audio = new Audio(blobUrl)
+  activeAudioEl = audio
+
+  return new Promise<boolean>((resolve) => {
+    audio.onended = () => {
+      if (activeAudioEl === audio) releaseActiveAudio()
+      resolve(gen === activeSpeechGen)
+    }
+    audio.onerror = () => {
+      if (activeAudioEl === audio) releaseActiveAudio()
+      resolve(false)
+    }
+    audio.play().catch(() => {
+      if (activeAudioEl === audio) releaseActiveAudio()
+      resolve(false)
+    })
+  })
 }
 
 export function speakText(
   markdownText: string,
   opts?: {
+    /** Unified voice ID ('neural:...', 'openai:...', 'system:...') */
+    voiceId?: string
+    /** Legacy system voiceURI fallback */
     voiceURI?: string
     rate?: number
     onEnd?: () => void
   }
 ): void {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    opts?.onEnd?.()
-    return
-  }
   stopSpeaking()
+  const gen = activeSpeechGen
   const cleaned = cleanTextForSpeech(markdownText)
   if (!cleaned) {
     opts?.onEnd?.()
     return
   }
 
-  const utter = new SpeechSynthesisUtterance(cleaned.slice(0, 2400))
-  utter.rate = opts?.rate ?? 1.05
-  if (opts?.voiceURI) {
-    const matched = window.speechSynthesis.getVoices().find((v) => v.voiceURI === opts.voiceURI)
-    if (matched) utter.voice = matched
+  const rate = opts?.rate ?? 1.0
+  const voiceId =
+    opts?.voiceId ||
+    (opts?.voiceURI ? `system:${opts.voiceURI}` : 'neural:en-US-AvaMultilingualNeural')
+
+  if (voiceId.startsWith('system:')) {
+    const sysUri = voiceId.slice('system:'.length)
+    speakViaSystemSynthesis(cleaned, {
+      systemVoiceURI: sysUri,
+      rate,
+      gen,
+      onEnd: opts?.onEnd
+    })
+    return
   }
-  utter.onend = () => opts?.onEnd?.()
-  utter.onerror = () => opts?.onEnd?.()
-  window.speechSynthesis.speak(utter)
+
+  const chunks = splitIntoSpeechChunks(cleaned)
+  if (chunks.length === 0) {
+    opts?.onEnd?.()
+    return
+  }
+
+  void (async () => {
+    try {
+      // Prefetch pipeline so chunk N+1 synthesizes while chunk N is playing
+      let nextPromise: Promise<{ audioBase64: string; mimeType: string }> | null = ipcInvoke(
+        'voice:synthesize',
+        {
+          text: chunks[0]!,
+          voiceId,
+          rate
+        }
+      )
+
+      for (let i = 0; i < chunks.length; i++) {
+        if (gen !== activeSpeechGen) return
+        const currentPromise =
+          nextPromise ??
+          ipcInvoke('voice:synthesize', {
+            text: chunks[i]!,
+            voiceId,
+            rate
+          })
+
+        nextPromise =
+          i + 1 < chunks.length
+            ? ipcInvoke('voice:synthesize', {
+                text: chunks[i + 1]!,
+                voiceId,
+                rate
+              })
+            : null
+        // Prevent unhandled rejection if cancelled before nextPromise is awaited
+        nextPromise?.catch(() => undefined)
+
+        const res = await currentPromise
+        if (gen !== activeSpeechGen) return
+        const ok = await playAudioBase64(res.audioBase64, res.mimeType, gen)
+        if (!ok) {
+          if (gen === activeSpeechGen) {
+            // Audio element failed — fall back to remaining text on system voice
+            const remaining = chunks.slice(i).join(' ')
+            speakViaSystemSynthesis(remaining, { rate, gen, onEnd: opts?.onEnd })
+          }
+          return
+        }
+      }
+
+      if (gen === activeSpeechGen) {
+        opts?.onEnd?.()
+      }
+    } catch {
+      if (gen !== activeSpeechGen) return
+      // Offline or Local-Only Mode blocked cloud neural TTS: gracefully fall back to offline OS speech
+      speakViaSystemSynthesis(cleaned, {
+        rate,
+        gen,
+        onEnd: opts?.onEnd
+      })
+    }
+  })()
+}
+
+export function previewVoice(opts: {
+  voiceId: string
+  voiceLabel?: string
+  rate?: number
+  onEnd?: () => void
+}): void {
+  const shortName = opts.voiceLabel?.split('—')[0]?.trim() || 'your AI assistant'
+  const sample = `Hi, I'm ${shortName}. I'm ready to help with your code, research, and tasks in Lokos.`
+  speakText(sample, {
+    voiceId: opts.voiceId,
+    rate: opts.rate ?? 1.0,
+    onEnd: opts.onEnd
+  })
 }
 
 /* ==================== PCM 16kHz Mono WAV Encoder ==================== */

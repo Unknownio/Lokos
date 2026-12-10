@@ -35,6 +35,7 @@ import { ProviderService } from './services/provider-service'
 import { RouterService } from './services/router-service'
 import { SettingsService } from './services/settings-service'
 import { UpdateService } from './services/update-service'
+import { VoiceTtsService } from './services/voice-tts-service'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
@@ -73,6 +74,7 @@ function buildCsp(): string {
     isDev ? `script-src 'self' 'unsafe-inline' ${devOrigin}` : "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
+    "media-src 'self' data: blob:",
     "font-src 'self' data:",
     // The renderer never talks to the network directly; all provider traffic goes through main.
     isDev ? `connect-src 'self' ${devOrigin} ${devWs}` : "connect-src 'self'",
@@ -183,6 +185,7 @@ app
   )
   const comparison = new ComparisonService(db, providers, registry, conversations, memory, settings)
   const updates = new UpdateService(appVersion(), http, settings, createLogger('updates'))
+  const voiceTts = new VoiceTtsService(settings, providers, credentials, http)
 
   const desktopBridge: DesktopPlatformBridge = {
     async listScreenSources() {
@@ -495,6 +498,8 @@ app
     'screen:sources': () => desktopBridge.listScreenSources(),
     'screen:capture': ({ sourceId }) => desktopBridge.captureScreen(sourceId),
     'voice:transcribe': (input) => agents.transcribeAudio(input),
+    'voice:voices': () => voiceTts.listVoices(),
+    'voice:synthesize': (input) => voiceTts.synthesize(input),
 
     'activity:recent': ({ limit }) => activity.recent(limit)
   }

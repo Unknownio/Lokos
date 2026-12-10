@@ -18,10 +18,12 @@ import {
   Settings,
   Shield,
   SlidersHorizontal,
+  Square,
   Terminal,
-  Trash2
+  Trash2,
+  Volume2
 } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -35,6 +37,7 @@ import {
   formatRelativeTime
 } from '../components/ui'
 import { ipcInvoke } from '../lib/ipc-client'
+import { listSystemVoices, previewVoice, stopSpeaking } from '../lib/voice'
 import { useAppStore } from '../store/app-store'
 
 type SettingsCategory =
@@ -69,7 +72,7 @@ const CATEGORIES: {
     id: 'ai',
     label: 'AI',
     icon: Cpu,
-    keywords: 'temperature top p max output tokens global system prompt router fallback cost latency memory compact'
+    keywords: 'temperature top p max output tokens global system prompt router fallback cost latency memory compact voice speech tts human neural'
   },
   {
     id: 'providers',
@@ -130,6 +133,7 @@ export function SettingsView() {
   const security = useAppStore((s) => s.security)
   const providers = useAppStore((s) => s.providers)
   const registryModels = useAppStore((s) => s.registryModels)
+  const ttsVoices = useAppStore((s) => s.ttsVoices)
   const memoryItems = useAppStore((s) => s.memoryItems)
   const conversations = useAppStore((s) => s.conversations)
   const activity = useAppStore((s) => s.activity)
@@ -153,6 +157,28 @@ export function SettingsView() {
 
   const [activeCat, setActiveCat] = useState<SettingsCategory>('general')
   const [search, setSearch] = useState('')
+  const [sysVoices, setSysVoices] = useState<SpeechSynthesisVoice[]>([])
+  const [previewingVoice, setPreviewingVoice] = useState(false)
+
+  useEffect(() => {
+    const sync = () => setSysVoices(listSystemVoices())
+    sync()
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.onvoiceschanged = sync
+    }
+    return () => {
+      stopSpeaking()
+    }
+  }, [])
+
+  const neuralVoices = useMemo(
+    () => ttsVoices.filter((v) => v.engine === 'neural'),
+    [ttsVoices]
+  )
+  const studioVoices = useMemo(
+    () => ttsVoices.filter((v) => v.engine === 'openai'),
+    [ttsVoices]
+  )
 
   // Editable numeric/text drafts
   const [temp, setTemp] = useState(
@@ -619,6 +645,93 @@ export function SettingsView() {
                   onChange={(memoryEnabled) => void updateSettings({ memoryEnabled })}
                   label="Enable automatic cross-model memory"
                 />
+              </SettingRow>
+
+              <SettingRow
+                title="Human Voice Output (Chat & Agents)"
+                description="Choose from 30 natural human neural voices ($0 free), connected OpenAI/local studio voices, or offline OS voices."
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    value={settings.ttsVoiceId || 'neural:en-US-AvaMultilingualNeural'}
+                    onChange={(e) => {
+                      stopSpeaking()
+                      setPreviewingVoice(false)
+                      void updateSettings({ ttsVoiceId: e.target.value })
+                    }}
+                    className="w-64"
+                  >
+                    {neuralVoices.length > 0 && (
+                      <optgroup label="Human Neural Voices ($0 Free)">
+                        {neuralVoices.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {studioVoices.length > 0 && (
+                      <optgroup label="OpenAI / Studio Voices">
+                        {studioVoices.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="System OS Voices (Offline)">
+                      <option value="system:default">System Default Voice</option>
+                      {sysVoices.map((v) => (
+                        <option key={v.voiceURI} value={`system:${v.voiceURI}`}>
+                          {v.name} ({v.lang})
+                        </option>
+                      ))}
+                    </optgroup>
+                  </Select>
+                  <Select
+                    aria-label="Speech speed"
+                    value={String(settings.ttsRate ?? 1)}
+                    onChange={(e) => void updateSettings({ ttsRate: Number(e.target.value) })}
+                    className="w-22"
+                  >
+                    <option value="0.85">0.85×</option>
+                    <option value="0.95">0.95×</option>
+                    <option value="1">1.00×</option>
+                    <option value="1.05">1.05×</option>
+                    <option value="1.15">1.15×</option>
+                    <option value="1.25">1.25×</option>
+                  </Select>
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => {
+                      if (previewingVoice) {
+                        stopSpeaking()
+                        setPreviewingVoice(false)
+                      } else {
+                        const vid = settings.ttsVoiceId || 'neural:en-US-AvaMultilingualNeural'
+                        const matched = ttsVoices.find((v) => v.id === vid)
+                        setPreviewingVoice(true)
+                        previewVoice({
+                          voiceId: vid,
+                          voiceLabel: matched?.label,
+                          rate: settings.ttsRate ?? 1.0,
+                          onEnd: () => setPreviewingVoice(false)
+                        })
+                      }
+                    }}
+                  >
+                    {previewingVoice ? (
+                      <>
+                        <Square className="h-3 w-3" /> Stop
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-3.25 w-3.25" /> Preview
+                      </>
+                    )}
+                  </Button>
+                </div>
               </SettingRow>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

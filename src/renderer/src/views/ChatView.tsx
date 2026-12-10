@@ -1135,6 +1135,8 @@ function DocumentTurn({
 
 function SpeakMessageButton({ content }: { content: string }) {
   const [speaking, setSpeaking] = useState(false)
+  const ttsVoiceId = useAppStore((s) => s.settings.ttsVoiceId)
+  const ttsRate = useAppStore((s) => s.settings.ttsRate)
   return (
     <IconButton
       size="sm"
@@ -1145,7 +1147,11 @@ function SpeakMessageButton({ content }: { content: string }) {
           setSpeaking(false)
         } else {
           setSpeaking(true)
-          speakText(content, { onEnd: () => setSpeaking(false) })
+          speakText(content, {
+            voiceId: ttsVoiceId,
+            rate: ttsRate,
+            onEnd: () => setSpeaking(false)
+          })
         }
       }}
     >
