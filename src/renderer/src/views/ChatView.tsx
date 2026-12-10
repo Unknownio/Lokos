@@ -4,12 +4,17 @@ import {
   AlertTriangle,
   ArrowUp,
   BookOpen,
+  Bot,
   Check,
   Cloud,
   Copy,
   Edit3,
   FileCode2,
+  FolderPlus,
   HardDrive,
+  Mic,
+  MicOff,
+  Minimize2,
   Paperclip,
   Plus,
   RefreshCw,
@@ -17,6 +22,8 @@ import {
   Sparkles,
   Square,
   Star,
+  Volume2,
+  VolumeX,
   X
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -30,6 +37,13 @@ import {
   Spinner,
   formatRelativeTime
 } from '../components/ui'
+import { ipcInvoke } from '../lib/ipc-client'
+import {
+  speakText,
+  startVoiceCapture,
+  stopSpeaking,
+  type ActiveVoiceSession
+} from '../lib/voice'
 import { useAppStore } from '../store/app-store'
 import { RoutingDecisionInspector } from './ComparisonView'
 
@@ -104,6 +118,10 @@ export function ChatView() {
   const editChatMessage = useAppStore((s) => s.editChatMessage)
   const regenerateChatTurn = useAppStore((s) => s.regenerateChatTurn)
   const cancelChatStream = useAppStore((s) => s.cancelChatStream)
+  const compactConversation = useAppStore((s) => s.compactConversation)
+  const clearConversationCompaction = useAppStore((s) => s.clearConversationCompaction)
+  const compactingConversationId = useAppStore((s) => s.compactingConversationId)
+  const openFolderInCodingAgent = useAppStore((s) => s.openFolderInCodingAgent)
   const setSection = useAppStore((s) => s.setSection)
   const toggleContextPanel = useAppStore((s) => s.toggleContextPanel)
   const pushToast = useAppStore((s) => s.pushToast)
@@ -112,12 +130,18 @@ export function ChatView() {
   const [draftSystemPrompt, setDraftSystemPrompt] = useState('')
   const [selectedPromptId, setSelectedPromptId] = useState<string>('')
   const [promptMenuOpen, setPromptMenuOpen] = useState(false)
+  const [folderMenuOpen, setFolderMenuOpen] = useState(false)
+  const [voiceRecording, setVoiceRecording] = useState(false)
+  const [voiceTranscribing, setVoiceTranscribing] = useState(false)
   const [attachments, setAttachments] = useState<MessageAttachmentInput[]>([])
   const [draggingFiles, setDraggingFiles] = useState(false)
 
   // Inline user turn editing
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
   const [editingMsgText, setEditingMsgText] = useState('')
+  const [compactedExpanded, setCompactedExpanded] = useState(false)
+
+  const voiceRef = useRef<ActiveVoiceSession | null>(null)
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -145,7 +169,7 @@ export function ChatView() {
 
   const favoriteOrRecentModels = useMemo(() => {
     const eligible = registryModels.filter(
-      (m) => m.providerEnabled && m.type !== 'embedding' && m.type !== 'image'
+      (m) => !m.hidden && m.providerEnabled && m.type !== 'embedding' && m.type !== 'image'
     )
     const favs = eligible.filter((m) => m.favorite)
     return (favs.length > 0 ? favs : eligible).slice(0, 5)
@@ -173,6 +197,64 @@ export function ChatView() {
       }
     }
     if (added.length > 0) setAttachments((prev) => [...prev, ...added].slice(0, 16))
+  }
+
+  const handleAttachFolderSnapshot = async () => {
+    setFolderMenuOpen(false)
+    try {
+      const snap = await ipcInvoke('agents:snapshotFolder', {})
+      if (!snap) return
+      const bytes = new TextEncoder().encode(snap.summaryMarkdown).length
+      setAttachments((prev) =>
+        [
+          ...prev,
+          {
+            name: `${snap.folderName}-workspace.md`,
+            mimeType: 'text/markdown',
+            kind: 'text' as const,
+            sizeBytes: bytes,
+            data: snap.summaryMarkdown
+          }
+        ].slice(0, 16)
+      )
+      pushToast('ok', `Attached folder overview for “${snap.folderName}” (${snap.fileCount} files)`)
+    } catch (e) {
+      pushToast('error', (e as Error).message)
+    }
+  }
+
+  const toggleChatVoice = async () => {
+    if (voiceRecording && voiceRef.current) {
+      const sess = voiceRef.current
+      voiceRef.current = null
+      setVoiceRecording(false)
+      setVoiceTranscribing(true)
+      try {
+        const spoken = await sess.stopAndTranscribe()
+        if (spoken) {
+          setComposerText((prev) => (prev ? `${prev} ${spoken}` : spoken))
+        }
+      } catch (e) {
+        pushToast('error', (e as Error).message)
+      } finally {
+        setVoiceTranscribing(false)
+      }
+      return
+    }
+    try {
+      const preferred =
+        chatTarget.configId && chatTarget.configId !== 'auto'
+          ? chatTarget.configId
+          : settings.defaultConfigId
+      const sess = await startVoiceCapture({
+        preferredConfigId: preferred,
+        onInterimText: (txt) => setComposerText(txt)
+      })
+      voiceRef.current = sess
+      setVoiceRecording(true)
+    } catch (e) {
+      pushToast('error', `Microphone error: ${(e as Error).message}`)
+    }
   }
 
   const handleSelectPromptTemplate = async (promptId: string) => {
@@ -222,6 +304,29 @@ export function ChatView() {
     !isAuto && hasImageAttachment && selectedRegistryModel?.capabilities.vision === false
 
   const isEmptyThread = !activeConversation || activeConversation.messages.length === 0
+  const isCompactingThisChat = Boolean(
+    activeConversation && compactingConversationId === activeConversation.id
+  )
+  const wireTokenStats = useMemo(() => {
+    if (!activeConversation) return { rawTokens: 0, activeWireTokens: 0 }
+    const cutoff =
+      activeConversation.compactedSummary && activeConversation.compactedUpToSeq !== null
+        ? activeConversation.compactedUpToSeq
+        : 0
+    let rawChars = 0
+    let uncompactedChars = 0
+    for (const m of activeConversation.messages) {
+      const c = m.content.length + m.attachments.reduce((s, a) => s + (a.kind === 'text' ? a.data.length : 1000), 0)
+      rawChars += c
+      if (m.seq > cutoff) uncompactedChars += c
+    }
+    const rawTokens = Math.ceil(rawChars / 4)
+    const activeWireTokens =
+      cutoff > 0
+        ? Math.ceil(((activeConversation.compactedSummary?.length ?? 0) + uncompactedChars) / 4)
+        : rawTokens
+    return { rawTokens, activeWireTokens }
+  }, [activeConversation])
   const activeSystemPromptLabel = useMemo(() => {
     const raw = activeConversation ? activeConversation.systemPrompt : draftSystemPrompt
     if (!raw.trim()) return null
@@ -321,6 +426,79 @@ export function ChatView() {
               <Paperclip className="h-3.75 w-3.75" />
             </IconButton>
 
+            {/* Attach Code Folder / Open in Coding Agent */}
+            <div className="relative">
+              <IconButton
+                size="sm"
+                active={folderMenuOpen}
+                onClick={() => setFolderMenuOpen((v) => !v)}
+                title="Add code folder to help with your project"
+                aria-label="Add code folder"
+              >
+                <FolderPlus className="h-3.75 w-3.75" />
+              </IconButton>
+
+              {folderMenuOpen && (
+                <div className="animate-popover absolute bottom-full left-0 z-40 mb-1.5 w-72 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-popover)] p-1.5 shadow-[var(--shadow-popover)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFolderMenuOpen(false)
+                      void openFolderInCodingAgent()
+                    }}
+                    className="flex w-full items-start gap-2.5 rounded-[6px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <Bot className="mt-0.5 h-3.75 w-3.75 shrink-0 text-[var(--accent)]" />
+                    <div>
+                      <div className="text-[12px] font-medium text-[var(--fg-primary)]">
+                        Open Folder in Coding Agent
+                      </div>
+                      <div className="text-[10.5px] text-[var(--fg-muted)]">
+                        Full codebase search, file read/edit, commands, voice &amp; screen watch
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleAttachFolderSnapshot()}
+                    className="flex w-full items-start gap-2.5 rounded-[6px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <FolderPlus className="mt-0.5 h-3.75 w-3.75 shrink-0 text-[var(--ok)]" />
+                    <div>
+                      <div className="text-[12px] font-medium text-[var(--fg-primary)]">
+                        Attach Folder Snapshot Here
+                      </div>
+                      <div className="text-[10.5px] text-[var(--fg-muted)]">
+                        Add directory tree &amp; project manifests to this conversation
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Voice Input Microphone */}
+            <IconButton
+              size="sm"
+              active={voiceRecording}
+              disabled={voiceTranscribing}
+              onClick={() => void toggleChatVoice()}
+              title={
+                voiceTranscribing
+                  ? 'Transcribing speech…'
+                  : voiceRecording
+                    ? 'Stop voice recording'
+                    : 'Speak with microphone'
+              }
+              aria-label="Voice input"
+            >
+              {voiceRecording ? (
+                <MicOff className="h-3.75 w-3.75 text-[var(--danger)]" />
+              ) : (
+                <Mic className="h-3.75 w-3.75" />
+              )}
+            </IconButton>
+
             {/* Inline Searchable Model Selector */}
             <ModelSelector
               value={chatTarget}
@@ -395,6 +573,35 @@ export function ChatView() {
                 </div>
               )}
             </div>
+
+            {/* Compact Context Button for Long Conversations */}
+            {activeConversation && activeConversation.messages.length >= 3 && (
+              <button
+                type="button"
+                disabled={isCompactingThisChat || Boolean(currentStream)}
+                onClick={() => void compactConversation(activeConversation.id)}
+                title="Summarize earlier turns via $0 free/local model first to shrink active context tokens"
+                className={clsx(
+                  'inline-flex h-7 items-center gap-1.5 rounded-[6px] border px-2 text-[11.5px] transition-colors cursor-pointer disabled:opacity-45',
+                  activeConversation.compactedSummary
+                    ? 'border-[var(--ok)]/35 bg-[var(--ok-soft)] text-[var(--ok)]'
+                    : 'border-transparent text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-secondary)]'
+                )}
+              >
+                {isCompactingThisChat ? (
+                  <Spinner className="h-3 w-3" />
+                ) : (
+                  <Minimize2 className="h-3.25 w-3.25" />
+                )}
+                <span>
+                  {isCompactingThisChat
+                    ? 'Compacting…'
+                    : activeConversation.compactedSummary
+                      ? `Compacted (~${(wireTokenStats.activeWireTokens / 1000).toFixed(1)}k tok)`
+                      : `Compact (~${(wireTokenStats.activeWireTokens / 1000).toFixed(1)}k tok)`}
+                </span>
+              </button>
+            )}
           </div>
 
           {/* Right side of Composer Strip: Locality disclosure + Send / Stop */}
@@ -594,47 +801,85 @@ export function ChatView() {
                 ) {
                   return null
                 }
+                const isCompactionCutoff =
+                  Boolean(activeConversation.compactedSummary) &&
+                  activeConversation.compactedUpToSeq === msg.seq
                 return (
-                  <DocumentTurn
-                    key={msg.id}
-                    msg={msg}
-                    isEditing={editingMsgId === msg.id}
-                    editDraft={editingMsgText}
-                    setEditDraft={setEditingMsgText}
-                    onStartEdit={() => {
-                      setEditingMsgId(msg.id)
-                      setEditingMsgText(msg.content)
-                    }}
-                    onCancelEdit={() => setEditingMsgId(null)}
-                    onSubmitEdit={async () => {
-                      if (!chatTarget.configId || !chatTarget.modelId) return
-                      setEditingMsgId(null)
-                      await editChatMessage({
-                        conversationId: activeConversation.id,
-                        messageId: msg.id,
-                        configId: chatTarget.configId,
-                        modelId: chatTarget.modelId,
-                        content: editingMsgText,
-                        attachments: msg.attachments.map((a) => ({
-                          name: a.name,
-                          mimeType: a.mimeType,
-                          kind: a.kind,
-                          sizeBytes: a.sizeBytes,
-                          data: a.data
-                        }))
-                      })
-                    }}
-                    onRegenerate={() => {
-                      if (!chatTarget.configId || !chatTarget.modelId) return
-                      void regenerateChatTurn({
-                        conversationId: activeConversation.id,
-                        assistantMessageId: msg.id,
-                        configId: chatTarget.configId,
-                        modelId: chatTarget.modelId
-                      })
-                    }}
-                    streamActive={Boolean(currentStream)}
-                  />
+                  <div key={msg.id} className="space-y-4">
+                    <DocumentTurn
+                      msg={msg}
+                      isEditing={editingMsgId === msg.id}
+                      editDraft={editingMsgText}
+                      setEditDraft={setEditingMsgText}
+                      onStartEdit={() => {
+                        setEditingMsgId(msg.id)
+                        setEditingMsgText(msg.content)
+                      }}
+                      onCancelEdit={() => setEditingMsgId(null)}
+                      onSubmitEdit={async () => {
+                        if (!chatTarget.configId || !chatTarget.modelId) return
+                        setEditingMsgId(null)
+                        await editChatMessage({
+                          conversationId: activeConversation.id,
+                          messageId: msg.id,
+                          configId: chatTarget.configId,
+                          modelId: chatTarget.modelId,
+                          content: editingMsgText,
+                          attachments: msg.attachments.map((a) => ({
+                            name: a.name,
+                            mimeType: a.mimeType,
+                            kind: a.kind,
+                            sizeBytes: a.sizeBytes,
+                            data: a.data
+                          }))
+                        })
+                      }}
+                      onRegenerate={() => {
+                        if (!chatTarget.configId || !chatTarget.modelId) return
+                        void regenerateChatTurn({
+                          conversationId: activeConversation.id,
+                          assistantMessageId: msg.id,
+                          configId: chatTarget.configId,
+                          modelId: chatTarget.modelId
+                        })
+                      }}
+                      streamActive={Boolean(currentStream)}
+                    />
+
+                    {isCompactionCutoff && activeConversation.compactedSummary && (
+                      <div className="rounded-[8px] border border-[var(--ok)]/30 bg-[var(--ok-soft)]/55 px-3.5 py-2 text-[11.5px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-[var(--ok)]">
+                            <Sparkles className="h-3.25 w-3.25 shrink-0" />
+                            <span className="font-medium">
+                              Context compacted up to here (~{wireTokenStats.rawTokens.toLocaleString()} → ~{wireTokenStats.activeWireTokens.toLocaleString()} wire tokens)
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setCompactedExpanded((v) => !v)}
+                              className="text-[11px] font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] cursor-pointer"
+                            >
+                              {compactedExpanded ? 'Hide summary' : 'Inspect summary'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void clearConversationCompaction(activeConversation.id)}
+                              className="text-[11px] text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+                            >
+                              Restore full
+                            </button>
+                          </div>
+                        </div>
+                        {compactedExpanded && (
+                          <div className="mt-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 text-[11.5px] whitespace-pre-wrap text-[var(--fg-secondary)]">
+                            {activeConversation.compactedSummary}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )
               })}
 
@@ -840,6 +1085,9 @@ function DocumentTurn({
           </span>
 
           <div className="flex items-center gap-0.5">
+            {msg.content && (
+              <SpeakMessageButton content={msg.content} />
+            )}
             <IconButton size="sm" onClick={copy} title="Copy response">
               {copied ? (
                 <Check className="h-3.25 w-3.25 text-[var(--ok)]" />
@@ -882,5 +1130,30 @@ function DocumentTurn({
         )}
       </div>
     </article>
+  )
+}
+
+function SpeakMessageButton({ content }: { content: string }) {
+  const [speaking, setSpeaking] = useState(false)
+  return (
+    <IconButton
+      size="sm"
+      title={speaking ? 'Stop speaking' : 'Read response aloud'}
+      onClick={() => {
+        if (speaking) {
+          stopSpeaking()
+          setSpeaking(false)
+        } else {
+          setSpeaking(true)
+          speakText(content, { onEnd: () => setSpeaking(false) })
+        }
+      }}
+    >
+      {speaking ? (
+        <VolumeX className="h-3.25 w-3.25 text-[var(--violet)]" />
+      ) : (
+        <Volume2 className="h-3.25 w-3.25" />
+      )}
+    </IconButton>
   )
 }

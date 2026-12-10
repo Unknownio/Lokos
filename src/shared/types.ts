@@ -97,6 +97,8 @@ export type ModelAvailability = 'available' | 'untested' | 'unreachable' | 'disa
 
 export interface ModelPreferencePatch {
   favorite?: boolean
+  /** true = hide model, false = keep visible, null = follow provider default */
+  hidden?: boolean | null
   systemPromptId?: string | null
   capabilityOverrides?: Partial<ModelCapabilities>
   contextWindowOverride?: number | null
@@ -107,6 +109,12 @@ export interface RegistryModelDTO extends ModelInfo {
   providerEnabled: boolean
   availability: ModelAvailability
   favorite: boolean
+  /** Effective visibility after applying user override or provider default (such as OpenRouter freeModelsOnly). */
+  hidden: boolean
+  /** Explicit user visibility override (null when inheriting provider default). */
+  hiddenOverride: boolean | null
+  /** True for local models and $0 / :free cloud models. */
+  isFree: boolean
   systemPromptId: string | null
   /** Raw provider-reported capabilities before user overrides. */
   reportedCapabilities: ModelCapabilities
@@ -198,10 +206,18 @@ export interface PromptCollectionExport {
   prompts: PromptTemplateInput[]
 }
 
+export type MemoryCategory = 'general' | 'preference' | 'project' | 'fact' | 'instruction'
+export type MemorySource = 'manual' | 'chat' | 'agent'
+
 export interface MemoryItemDTO {
   id: string
   key: string
   content: string
+  category: MemoryCategory
+  tags: string[]
+  /** When true, always injected into every model turn; when false, pulled dynamically when relevant to the prompt or recalled via tool. */
+  pinned: boolean
+  source: MemorySource
   enabled: boolean
   createdAt: number
   updatedAt: number
@@ -211,6 +227,10 @@ export interface MemoryItemInput {
   key: string
   content: string
   enabled: boolean
+  category?: MemoryCategory
+  tags?: string[]
+  pinned?: boolean
+  source?: MemorySource
 }
 
 export interface ConversationFolderDTO {
@@ -246,7 +266,12 @@ export type TaskCategory =
   | 'vision'
   | 'private'
 
-export type RouterLocalityPreference = 'balanced' | 'prefer-local' | 'local-only' | 'prefer-cloud'
+export type RouterLocalityPreference =
+  | 'balanced'
+  | 'prefer-local'
+  | 'local-only'
+  | 'free-only'
+  | 'prefer-cloud'
 
 export interface RoutingRuleDTO {
   id: string
@@ -363,6 +388,7 @@ export interface ComparisonRunDTO {
 export interface MessageDTO {
   id: string
   conversationId: string
+  seq: number
   role: 'user' | 'assistant'
   content: string
   attachments: MessageAttachmentDTO[]
@@ -399,6 +425,9 @@ export interface ConversationSummaryDTO {
   params: GenerationParams
   messageCount: number
   lastMessagePreview: string | null
+  compactedSummary: string | null
+  compactedUpToSeq: number | null
+  compactedAt: number | null
   createdAt: number
   updatedAt: number
 }
@@ -450,6 +479,8 @@ export interface AppSettings {
   routerMaxLatencyMs: number | null
   /** Automatically check Unknownio/Lokos GitHub releases on startup (skipped in Local-only mode). */
   checkUpdatesOnStartup: boolean
+  /** Auto-compact conversation or agent context when uncompacted history exceeds this token threshold (null = manual only). */
+  autoCompactThresholdTokens: number | null
 }
 
 export type UpdateCheckState =
@@ -485,4 +516,212 @@ export interface AppInfo {
   dataDir: string
   dbPath: string
   schemaVersion: number
+}
+
+/* ---------- Phase 4: Agents, Workspace Folders, Voice, Screen Watch & Computer Control ---------- */
+
+export type AgentToolId =
+  | 'list_workspace_files'
+  | 'search_workspace_code'
+  | 'read_workspace_file'
+  | 'write_workspace_file'
+  | 'run_workspace_command'
+  | 'capture_screen'
+  | 'open_application_or_url'
+  | 'list_open_windows'
+  | 'focus_window'
+  | 'computer_mouse_action'
+  | 'computer_keyboard_action'
+  | 'clipboard_action'
+  | 'calculator'
+  | 'analyze_structured_data'
+  | 'http_fetch'
+  | 'memory_recall'
+  | 'memory_save'
+
+export type AgentToolCategory = 'workspace' | 'screen-computer' | 'utility'
+
+export interface AgentToolDescriptor {
+  id: AgentToolId
+  label: string
+  category: AgentToolCategory
+  sensitive: boolean
+  description: string
+}
+
+export type AgentApprovalMode = 'confirm-all' | 'confirm-sensitive' | 'autonomous'
+
+export interface AgentDTO {
+  id: string
+  name: string
+  description: string
+  rolePrompt: string
+  configId: string | null
+  modelId: string | null
+  workspaceFolders: string[]
+  enabledTools: AgentToolId[]
+  approvalMode: AgentApprovalMode
+  maxSteps: number
+  voiceAutoSpeak: boolean
+  screenWatchEnabled: boolean
+  screenSourceId: string | null
+  useFreeFileMap: boolean
+  promptCloudEscalation: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export interface AgentInput {
+  name: string
+  description: string
+  rolePrompt: string
+  configId: string | null
+  modelId: string | null
+  workspaceFolders: string[]
+  enabledTools: AgentToolId[]
+  approvalMode: AgentApprovalMode
+  maxSteps: number
+  voiceAutoSpeak: boolean
+  screenWatchEnabled: boolean
+  screenSourceId: string | null
+  useFreeFileMap?: boolean
+  promptCloudEscalation?: boolean
+}
+
+export interface AgentToolTraceDTO {
+  id: string
+  step: number
+  toolId: AgentToolId
+  args: Record<string, unknown>
+  status: 'running' | 'awaiting-approval' | 'approved' | 'denied' | 'ok' | 'error'
+  output: string
+  durationMs: number | null
+  capturedScreenshotBase64?: string | null
+}
+
+export interface AgentTurnDTO {
+  id: string
+  runId: string
+  seq: number
+  role: 'user' | 'assistant'
+  content: string
+  screenshotData: string | null
+  toolTraces: AgentToolTraceDTO[]
+  providerName: string | null
+  modelId: string | null
+  locality: ProviderLocality | null
+  status: MessageStatus
+  errorMessage: string | null
+  latencyMs: number | null
+  createdAt: number
+}
+
+export interface AgentRunSummaryDTO {
+  id: string
+  agentId: string
+  title: string
+  compactedSummary: string | null
+  compactedUpToSeq: number | null
+  compactedAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface AgentRunDetailDTO extends AgentRunSummaryDTO {
+  turns: AgentTurnDTO[]
+}
+
+export interface WorkspaceFileMapEntryDTO {
+  folderPath: string
+  relPath: string
+  purpose: string
+  indexedByModel: string
+  updatedAt: number
+}
+
+export interface WorkspaceFileIndexStatusDTO {
+  folderPath: string
+  folderName: string
+  indexedCount: number
+  totalEligibleCount: number
+  entries: WorkspaceFileMapEntryDTO[]
+}
+
+export interface CloudEscalationCandidateDTO {
+  configId: string
+  modelId: string
+  providerName: string
+  providerKind: ProviderKind
+  isFree: boolean
+}
+
+export interface CloudEscalationPromptDTO {
+  runId: string
+  agentId: string
+  originalPrompt: string
+  reason: string
+  failureDetails: string
+  attemptedModelLabel: string
+  cloudCandidates: CloudEscalationCandidateDTO[]
+}
+
+export interface ScreenCaptureSourceDTO {
+  id: string
+  name: string
+  kind: 'screen' | 'window'
+  thumbnailBase64: string
+  width: number
+  height: number
+}
+
+export interface ScreenFrameDTO {
+  sourceId: string
+  sourceName: string
+  mimeType: 'image/jpeg'
+  dataBase64: string
+  width: number
+  height: number
+  capturedAt: number
+}
+
+export interface PendingAgentApprovalDTO {
+  approvalId: string
+  runRequestId: string
+  runId: string
+  agentId: string
+  step: number
+  toolId: AgentToolId
+  toolLabel: string
+  args: Record<string, unknown>
+  summary: string
+}
+
+export type AgentStreamPayload = {
+  runRequestId: string
+  runId: string
+  turnId: string
+  kind:
+    | 'delta'
+    | 'step-reset-delta'
+    | 'tool-trace'
+    | 'approval-required'
+    | 'approval-resolved'
+    | 'screen-frame'
+    | 'escalation-suggested'
+    | 'done'
+    | 'error'
+  text?: string
+  trace?: AgentToolTraceDTO
+  approval?: PendingAgentApprovalDTO
+  approvalDecision?: 'approve-once' | 'approve-session' | 'deny'
+  screenFrame?: ScreenFrameDTO
+  escalation?: CloudEscalationPromptDTO
+  errorMessage?: string
+}
+
+export interface WorkspaceFolderSnapshotDTO {
+  folderPath: string
+  folderName: string
+  fileCount: number
+  summaryMarkdown: string
 }

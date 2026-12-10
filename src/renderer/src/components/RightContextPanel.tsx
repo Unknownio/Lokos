@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Cloud,
   Download,
+  Eye,
+  EyeOff,
   FileCode2,
   HardDrive,
   ShieldCheck,
@@ -66,10 +68,12 @@ export function RightContextPanel() {
         {section === 'chat' && <ChatContextContent />}
         {(section === 'models' || section === 'providers') && <ModelInspectorContextContent />}
         {section === 'compare' && <ArenaContextContent />}
+        {section === 'agents' && <AgentContextContent />}
         {section !== 'chat' &&
           section !== 'models' &&
           section !== 'providers' &&
-          section !== 'compare' && <SystemBoundaryContextContent />}
+          section !== 'compare' &&
+          section !== 'agents' && <SystemBoundaryContextContent />}
       </div>
     </aside>
   )
@@ -87,6 +91,7 @@ function ChatContextContent() {
   const settings = useAppStore((s) => s.settings)
   const updateConversation = useAppStore((s) => s.updateConversation)
   const startConversation = useAppStore((s) => s.startConversation)
+  const setSection = useAppStore((s) => s.setSection)
   const pushToast = useAppStore((s) => s.pushToast)
 
   const [sysPrompt, setSysPrompt] = useState(activeConversation?.systemPrompt ?? '')
@@ -375,44 +380,25 @@ function ChatContextContent() {
         </Button>
       </section>
 
-      {/* 4. Attached Files & Active Memory */}
-      {(allThreadAttachments.length > 0 || (settings.memoryEnabled && enabledMemories.length > 0)) && (
+      {/* 4. Attached Files (quiet, only when files exist) */}
+      {allThreadAttachments.length > 0 && (
         <section className="space-y-2 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-          {allThreadAttachments.length > 0 && (
-            <div>
-              <div className="text-[11px] font-semibold tracking-wider text-[var(--fg-muted)] uppercase">
-                Thread Files ({allThreadAttachments.length})
-              </div>
-              <ul className="mt-1.5 space-y-1">
-                {allThreadAttachments.map((a) => (
-                  <li
-                    key={a.id}
-                    className="flex items-center gap-1.5 truncate font-mono text-[11px] text-[var(--fg-secondary)]"
-                  >
-                    <FileCode2 className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                    <span className="truncate">{a.name}</span>
-                  </li>
-                ))}
-              </ul>
+          <div>
+            <div className="text-[11px] font-semibold tracking-wider text-[var(--fg-muted)] uppercase">
+              Thread Files ({allThreadAttachments.length})
             </div>
-          )}
-
-          {settings.memoryEnabled && enabledMemories.length > 0 && (
-            <div>
-              <div className="flex items-center gap-1 text-[11px] font-semibold tracking-wider text-[var(--fg-muted)] uppercase">
-                <Brain className="h-3 w-3 text-[var(--violet)]" />
-                Active Memory ({enabledMemories.length})
-              </div>
-              <ul className="mt-1 space-y-1 text-[11px] text-[var(--fg-secondary)]">
-                {enabledMemories.slice(0, 5).map((m) => (
-                  <li key={m.id} className="truncate">
-                    <span className="font-medium text-[var(--fg-primary)]">{m.key}:</span>{' '}
-                    {m.content}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+            <ul className="mt-1.5 space-y-1">
+              {allThreadAttachments.map((a) => (
+                <li
+                  key={a.id}
+                  className="flex items-center gap-1.5 truncate font-mono text-[11px] text-[var(--fg-secondary)]"
+                >
+                  <FileCode2 className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                  <span className="truncate">{a.name}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
         </section>
       )}
 
@@ -477,6 +463,8 @@ function ModelInspectorContextContent() {
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           <Badge tone={model.locality === 'local' ? 'ok' : 'accent'}>{model.locality}</Badge>
+          {model.locality === 'cloud' && model.isFree && <Badge tone="ok">Free ($0)</Badge>}
+          {model.hidden && <Badge tone="warn">Hidden</Badge>}
           <Badge tone="neutral">{PROVIDER_CATALOG[model.providerKind].label}</Badge>
           {model.contextWindow && (
             <Badge tone="neutral">{model.contextWindow.toLocaleString()} tok</Badge>
@@ -487,20 +475,35 @@ function ModelInspectorContextContent() {
             {model.description}
           </p>
         )}
-        <Button
-          size="xs"
-          variant={isGlobalDefault ? 'primary' : 'secondary'}
-          className="mt-3 w-full"
-          onClick={() =>
-            void updateSettings({
-              defaultConfigId: isGlobalDefault ? null : model.configId,
-              defaultModelId: isGlobalDefault ? null : model.modelId
-            })
-          }
-        >
-          <CheckCircle2 className="h-3 w-3" />
-          {isGlobalDefault ? 'Global Default Model' : 'Set as Global Default'}
-        </Button>
+        <div className="mt-3 space-y-1.5">
+          <Button
+            size="xs"
+            variant={isGlobalDefault ? 'primary' : 'secondary'}
+            className="w-full"
+            onClick={() =>
+              void updateSettings({
+                defaultConfigId: isGlobalDefault ? null : model.configId,
+                defaultModelId: isGlobalDefault ? null : model.modelId
+              })
+            }
+          >
+            <CheckCircle2 className="h-3 w-3" />
+            {isGlobalDefault ? 'Global Default Model' : 'Set as Global Default'}
+          </Button>
+          <Button
+            size="xs"
+            variant="secondary"
+            className="w-full"
+            onClick={() =>
+              void setModelPreference(model.configId, model.modelId, {
+                hidden: !model.hidden
+              })
+            }
+          >
+            {model.hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+            {model.hidden ? 'Unhide Model' : 'Hide Model from Selectors'}
+          </Button>
+        </div>
       </div>
 
       <div className="space-y-2 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
@@ -640,6 +643,72 @@ function SystemBoundaryContextContent() {
               SQLite WAL v{appInfo?.schemaVersion ?? '?'}
             </span>
           </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function AgentContextContent() {
+  const agents = useAppStore((s) => s.agents)
+  const selectedAgentId = useAppStore((s) => s.selectedAgentId)
+  const activeAgentRun = useAppStore((s) => s.activeAgentRun)
+
+  const agent = agents.find((a) => a.id === selectedAgentId) ?? agents[0] ?? null
+  if (!agent) return <SystemBoundaryContextContent />
+
+  const totalToolCalls = (activeAgentRun?.turns ?? []).reduce(
+    (sum, t) => sum + t.toolTraces.length,
+    0
+  )
+
+  return (
+    <div className="space-y-3">
+      <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+        <div className="text-[11px] font-semibold tracking-wider text-[var(--fg-muted)] uppercase">
+          Active Agent
+        </div>
+        <div className="mt-1 font-medium text-[var(--fg-primary)]">{agent.name}</div>
+        <div className="mt-1.5 flex flex-wrap gap-1">
+          <Badge tone="accent">{agent.enabledTools.length} tools</Badge>
+          <Badge tone={agent.approvalMode === 'autonomous' ? 'warn' : 'ok'}>
+            {agent.approvalMode}
+          </Badge>
+          {agent.screenWatchEnabled && <Badge tone="ok">Screen Watch</Badge>}
+          {agent.voiceAutoSpeak && <Badge tone="violet">Auto-Speak</Badge>}
+        </div>
+      </div>
+
+      <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+        <div className="text-[11px] font-semibold tracking-wider text-[var(--fg-muted)] uppercase">
+          Scoped Workspace Folders ({agent.workspaceFolders.length})
+        </div>
+        {agent.workspaceFolders.length === 0 ? (
+          <p className="mt-1 text-[11px] text-[var(--fg-muted)]">
+            No folders attached. Click &ldquo;Add Code Folder&rdquo; to grant code access.
+          </p>
+        ) : (
+          <ul className="mt-1.5 space-y-1 font-mono text-[10.5px] text-[var(--fg-secondary)]">
+            {agent.workspaceFolders.map((f) => (
+              <li key={f} className="break-all">
+                {f}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[11px] text-[var(--fg-secondary)]">
+        <div>
+          Session Tool Executions:{' '}
+          <strong className="font-mono text-[var(--fg-primary)]">{totalToolCalls}</strong>
+        </div>
+        <div className="mt-1">
+          Max Steps / Turn:{' '}
+          <strong className="font-mono text-[var(--fg-primary)]">{agent.maxSteps}</strong>
+        </div>
+        <div className="mt-1 text-[10.5px] text-[var(--fg-muted)]">
+          Global Emergency Stop: <span className="font-mono">Ctrl+Shift+.</span>
         </div>
       </div>
     </div>

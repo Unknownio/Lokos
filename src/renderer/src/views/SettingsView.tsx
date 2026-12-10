@@ -69,13 +69,13 @@ const CATEGORIES: {
     id: 'ai',
     label: 'AI',
     icon: Cpu,
-    keywords: 'temperature top p max output tokens global system prompt router fallback cost latency'
+    keywords: 'temperature top p max output tokens global system prompt router fallback cost latency memory compact'
   },
   {
     id: 'providers',
     label: 'Providers',
     icon: PlugZap,
-    keywords: 'openai gemini anthropic openrouter ollama lm studio endpoint api key'
+    keywords: 'openai gemini anthropic openrouter free ollama lm studio endpoint api key'
   },
   {
     id: 'network',
@@ -139,6 +139,7 @@ export function SettingsView() {
   const toggleSidebar = useAppStore((s) => s.toggleSidebar)
   const toggleContextPanel = useAppStore((s) => s.toggleContextPanel)
   const testProvider = useAppStore((s) => s.testProvider)
+  const updateProvider = useAppStore((s) => s.updateProvider)
   const createMemory = useAppStore((s) => s.createMemory)
   const updateMemory = useAppStore((s) => s.updateMemory)
   const deleteMemory = useAppStore((s) => s.deleteMemory)
@@ -170,12 +171,16 @@ export function SettingsView() {
   const [maxLatency, setMaxLatency] = useState(
     settings.routerMaxLatencyMs !== null ? String(settings.routerMaxLatencyMs) : ''
   )
+  const [autoCompactTokens, setAutoCompactTokens] = useState(
+    settings.autoCompactThresholdTokens !== null
+      ? String(settings.autoCompactThresholdTokens)
+      : ''
+  )
   const [retries, setRetries] = useState(String(settings.routerMaxRetries))
   const [retryDelay, setRetryDelay] = useState(String(settings.routerRetryDelayMs))
 
-  // Memory drafts
-  const [memKey, setMemKey] = useState('')
-  const [memVal, setMemVal] = useState('')
+  // Memory inspection toggle (collapsed by default — models manage memory automatically)
+  const [showSavedMemories, setShowSavedMemories] = useState(false)
   const [confirmPurgeChats, setConfirmPurgeChats] = useState(false)
 
   const visibleCategories = useMemo(() => {
@@ -189,9 +194,14 @@ export function SettingsView() {
   const chatModels = useMemo(
     () =>
       registryModels.filter(
-        (m) => m.providerEnabled && m.type !== 'embedding' && m.type !== 'image'
+        (m) =>
+          m.providerEnabled &&
+          m.type !== 'embedding' &&
+          m.type !== 'image' &&
+          (!m.hidden ||
+            (settings.defaultConfigId === m.configId && settings.defaultModelId === m.modelId))
       ),
-    [registryModels]
+    [registryModels, settings.defaultConfigId, settings.defaultModelId]
   )
 
   const saveAiParams = async () => {
@@ -216,6 +226,10 @@ export function SettingsView() {
       routerMaxLatencyMs:
         maxLatency.trim() !== '' && Number.isFinite(Number(maxLatency))
           ? Math.max(500, Math.round(Number(maxLatency)))
+          : null,
+      autoCompactThresholdTokens:
+        autoCompactTokens.trim() !== '' && Number.isFinite(Number(autoCompactTokens))
+          ? Math.max(2000, Math.round(Number(autoCompactTokens)))
           : null
     })
     pushToast('ok', 'Saved AI parameters & routing limits')
@@ -576,6 +590,7 @@ export function SettingsView() {
                   className="w-52 text-[12px]"
                 >
                   <option value="balanced">Balanced</option>
+                  <option value="free-only">Free &amp; Local ($0) Only</option>
                   <option value="prefer-local">Prefer Local</option>
                   <option value="local-only">Strict Local-Only</option>
                   <option value="prefer-cloud">Prefer Cloud</option>
@@ -595,7 +610,18 @@ export function SettingsView() {
                 />
               </SettingRow>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <SettingRow
+                title="Automatic Cross-Model Memory"
+                description="While you talk to any model, it automatically saves useful context in the background and checks saved memory whenever unsure so every model stays in sync."
+              >
+                <Switch
+                  checked={settings.memoryEnabled}
+                  onChange={(memoryEnabled) => void updateSettings({ memoryEnabled })}
+                  label="Enable automatic cross-model memory"
+                />
+              </SettingRow>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
                     Max Cost Ceiling / Turn (USD)
@@ -621,6 +647,20 @@ export function SettingsView() {
                     value={maxLatency}
                     onChange={(e) => setMaxLatency(e.target.value)}
                     placeholder="Provider timeout"
+                    className="font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
+                    Auto-Compact Threshold (tokens)
+                  </label>
+                  <Input
+                    type="number"
+                    min={2000}
+                    step={2000}
+                    value={autoCompactTokens}
+                    onChange={(e) => setAutoCompactTokens(e.target.value)}
+                    placeholder="Manual only (e.g. 24000)"
                     className="font-mono"
                   />
                 </div>
@@ -706,17 +746,39 @@ export function SettingsView() {
                           </div>
                         </div>
                       </div>
-                      <Button
-                        size="xs"
-                        variant="secondary"
-                        disabled={Boolean(testingIds[p.id])}
-                        onClick={() => void testProvider(p.id)}
-                      >
-                        <RefreshCw
-                          className={clsx('h-3 w-3', testingIds[p.id] && 'animate-spin')}
-                        />
-                        Verify
-                      </Button>
+                      <div className="flex items-center gap-2.5">
+                        {p.kind === 'gemini' && (
+                          <label className="flex items-center gap-1.5 text-[11px] text-[var(--fg-secondary)]">
+                            <span>Free Tier ($0)</span>
+                            <Switch
+                              checked={p.params.freeTier === true}
+                              onChange={(next) =>
+                                void updateProvider(p.id, {
+                                  kind: p.kind,
+                                  name: p.name,
+                                  baseUrl: p.baseUrl,
+                                  enabled: p.enabled,
+                                  timeoutMs: p.timeoutMs,
+                                  defaultModel: p.defaultModel,
+                                  params: { ...p.params, freeTier: next }
+                                })
+                              }
+                              label={`AI Studio Free Tier on ${p.name}`}
+                            />
+                          </label>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          disabled={Boolean(testingIds[p.id])}
+                          onClick={() => void testProvider(p.id)}
+                        >
+                          <RefreshCw
+                            className={clsx('h-3 w-3', testingIds[p.id] && 'animate-spin')}
+                          />
+                          Verify
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -806,112 +868,64 @@ export function SettingsView() {
               </SettingRow>
 
               <SettingRow
-                title="Application Memory Injection"
-                description="Include enabled user-approved facts below in chat instructions. Stored strictly separately from conversation history."
+                title="Automatic Cross-Model Memory"
+                description="Turn on or off automatic background memory. Models decide what is worth saving and automatically check memory whenever needed."
               >
                 <Switch
                   checked={settings.memoryEnabled}
                   onChange={(memoryEnabled) => void updateSettings({ memoryEnabled })}
-                  label="Enable Application Memory"
+                  label="Enable Automatic Memory"
                 />
               </SettingRow>
 
-              {/* Memory Manager */}
-              <div className="space-y-2.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[12px] font-medium">
-                    Stored Memory Facts ({memoryItems.length})
-                  </span>
-                  {memoryItems.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => void clearMemory()}
-                      className="text-[11px] text-[var(--danger)] hover:underline cursor-pointer"
-                    >
-                      Clear all memory
-                    </button>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <Input
-                    value={memKey}
-                    onChange={(e) => setMemKey(e.target.value)}
-                    placeholder="Key (e.g. Stack)"
-                    className="h-8 text-xs"
-                  />
-                  <div className="flex gap-1.5 sm:col-span-2">
-                    <Input
-                      value={memVal}
-                      onChange={(e) => setMemVal(e.target.value)}
-                      placeholder="Value (e.g. TypeScript, Electron, SQLite)"
-                      className="h-8 text-xs"
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && memKey.trim() && memVal.trim()) {
-                          void createMemory({
-                            key: memKey.trim(),
-                            content: memVal.trim(),
-                            enabled: true
-                          })
-                          setMemKey('')
-                          setMemVal('')
-                        }
-                      }}
-                    />
+              {memoryItems.length > 0 && (
+                <SettingRow
+                  title="Saved Background Memory"
+                  description={`${memoryItems.length} item(s) automatically learned by your models across conversations.`}
+                >
+                  <div className="flex items-center gap-2">
                     <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={!memKey.trim() || !memVal.trim()}
-                      onClick={() => {
-                        void createMemory({
-                          key: memKey.trim(),
-                          content: memVal.trim(),
-                          enabled: true
-                        })
-                        setMemKey('')
-                        setMemVal('')
-                      }}
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setShowSavedMemories((v) => !v)}
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      {showSavedMemories ? 'Hide items' : 'Peek saved'}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => void clearMemory()}
+                    >
+                      <Trash2 className="h-3 w-3 text-[var(--danger)]" />
+                      Clear Memory
                     </Button>
                   </div>
-                </div>
+                </SettingRow>
+              )}
 
-                {memoryItems.length > 0 && (
-                  <div className="divide-y divide-[var(--border-hairline)]">
-                    {memoryItems.map((m) => (
-                      <div
-                        key={m.id}
-                        className="flex items-center justify-between gap-2 py-2 text-[12px]"
-                      >
-                        <div className="min-w-0 flex-1 truncate">
-                          <span className="font-medium text-[var(--fg-primary)]">{m.key}:</span>{' '}
-                          <span className="text-[var(--fg-secondary)]">{m.content}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Switch
-                            checked={m.enabled}
-                            onChange={(enabled) =>
-                              void updateMemory(m.id, {
-                                key: m.key,
-                                content: m.content,
-                                enabled
-                              })
-                            }
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void deleteMemory(m.id)}
-                            className="text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
+              {showSavedMemories && memoryItems.length > 0 && (
+                <div className="divide-y divide-[var(--border-hairline)] rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1">
+                  {memoryItems.map((m) => (
+                    <div
+                      key={m.id}
+                      className="flex items-center justify-between gap-3 py-2 text-[11.5px]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <span className="font-medium text-[var(--fg-primary)]">{m.key}:</span>{' '}
+                        <span className="text-[var(--fg-secondary)]">{m.content}</span>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                      <button
+                        type="button"
+                        title="Remove item"
+                        onClick={() => void deleteMemory(m.id)}
+                        className="shrink-0 text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      >
+                        <Trash2 className="h-3.25 w-3.25" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
           )}
 

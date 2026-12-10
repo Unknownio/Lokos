@@ -4,6 +4,8 @@ import {
   Check,
   ChevronDown,
   Cloud,
+  Eye,
+  EyeOff,
   HardDrive,
   Plus,
   Search,
@@ -11,6 +13,7 @@ import {
   Star
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useAppStore } from '../store/app-store'
 import { Badge, Input, ProviderGlyph, StatusDot } from './ui'
 
 export interface ModelSelectionValue {
@@ -27,6 +30,9 @@ interface SelectableEntry {
   locality: 'local' | 'cloud'
   availability: 'available' | 'untested' | 'unreachable' | 'disabled'
   favorite: boolean
+  hidden: boolean
+  isFree: boolean
+  isRegistryBacked: boolean
   contextWindow: number | null
 }
 
@@ -51,9 +57,14 @@ export function ModelSelector({
   compact?: boolean
   align?: 'left' | 'right'
 }) {
+  const setModelPreference = useAppStore((s) => s.setModelPreference)
+  const routerPref = useAppStore((s) => s.settings.routerLocalityPreference)
+  const updateSettings = useAppStore((s) => s.updateSettings)
+
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const [locTab, setLocTab] = useState<'all' | 'local' | 'cloud'>('all')
+  const [locTab, setLocTab] = useState<'all' | 'local' | 'cloud' | 'free'>('all')
+  const [showHidden, setShowHidden] = useState(false)
   const [manualModel, setManualModel] = useState('')
 
   const wrapRef = useRef<HTMLDivElement | null>(null)
@@ -80,7 +91,7 @@ export function ModelSelector({
 
   const enabledProviders = useMemo(() => providers.filter((p) => p.enabled), [providers])
 
-  const entries = useMemo<SelectableEntry[]>(() => {
+  const allEntries = useMemo<SelectableEntry[]>(() => {
     const list: SelectableEntry[] = []
     const seen = new Set<string>()
     for (const m of registryModels) {
@@ -96,6 +107,9 @@ export function ModelSelector({
         locality: m.locality,
         availability: m.availability,
         favorite: m.favorite,
+        hidden: m.hidden,
+        isFree: m.isFree,
+        isRegistryBacked: true,
         contextWindow: m.contextWindow
       })
     }
@@ -110,8 +124,15 @@ export function ModelSelector({
             providerName: p.name,
             providerKind: p.kind,
             locality: p.locality,
-            availability: p.status === 'ok' ? 'available' : p.status === 'error' ? 'unreachable' : 'untested',
+            availability:
+              p.status === 'ok' ? 'available' : p.status === 'error' ? 'unreachable' : 'untested',
             favorite: false,
+            hidden: false,
+            isFree:
+              p.locality === 'local' ||
+              p.defaultModel.toLowerCase().endsWith(':free') ||
+              p.defaultModel.toLowerCase() === 'openrouter/free',
+            isRegistryBacked: false,
             contextWindow: null
           })
         }
@@ -120,10 +141,18 @@ export function ModelSelector({
     return list
   }, [registryModels, enabledProviders])
 
+  const hiddenCount = useMemo(
+    () => allEntries.filter((e) => e.hidden).length,
+    [allEntries]
+  )
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return entries.filter((e) => {
-      if (locTab !== 'all' && e.locality !== locTab) return false
+    return allEntries.filter((e) => {
+      if (!showHidden && e.hidden) return false
+      if (locTab === 'local' && e.locality !== 'local') return false
+      if (locTab === 'cloud' && e.locality !== 'cloud') return false
+      if (locTab === 'free' && !e.isFree) return false
       if (!q) return true
       return (
         e.modelId.toLowerCase().includes(q) ||
@@ -131,15 +160,16 @@ export function ModelSelector({
         e.providerKind.toLowerCase().includes(q)
       )
     })
-  }, [entries, query, locTab])
+  }, [allEntries, query, locTab, showHidden])
 
   const isAuto = value.configId === 'auto' || value.modelId === 'auto'
   const currentEntry = useMemo(
     () =>
       isAuto
         ? null
-        : entries.find((e) => e.configId === value.configId && e.modelId === value.modelId) ?? null,
-    [entries, isAuto, value.configId, value.modelId]
+        : allEntries.find((e) => e.configId === value.configId && e.modelId === value.modelId) ??
+          null,
+    [allEntries, isAuto, value.configId, value.modelId]
   )
   const currentProvider = useMemo(
     () => (isAuto ? null : providers.find((p) => p.id === value.configId) ?? null),
@@ -169,12 +199,32 @@ export function ModelSelector({
         {isAuto ? (
           <>
             <ProviderGlyph kind="auto" size="xs" />
-            <span className="font-medium text-[var(--fg-primary)]">Auto Router</span>
-            {autoSubLabel && (
-              <span className="hidden text-[11px] text-[var(--fg-muted)] sm:inline">
-                · {autoSubLabel}
-              </span>
-            )}
+            <span className="font-mono text-[11.5px] font-medium text-[var(--fg-primary)]">
+              Auto Router
+            </span>
+            <StatusDot
+              tone={
+                routerPref === 'free-only' || routerPref === 'local-only' ? 'ok' : 'accent'
+              }
+            />
+            <span
+              className={clsx(
+                'hidden text-[10px] font-medium uppercase tracking-wider md:inline',
+                routerPref === 'free-only' || routerPref === 'local-only'
+                  ? 'text-[var(--ok)]'
+                  : 'text-[var(--violet)]'
+              )}
+            >
+              {routerPref === 'free-only'
+                ? 'free'
+                : routerPref === 'local-only'
+                  ? 'local'
+                  : routerPref === 'prefer-local'
+                    ? 'local+'
+                    : routerPref === 'prefer-cloud'
+                      ? 'cloud+'
+                      : 'auto'}
+            </span>
           </>
         ) : currentEntry || currentProvider ? (
           <>
@@ -211,11 +261,11 @@ export function ModelSelector({
       {open && (
         <div
           className={clsx(
-            'animate-popover absolute top-full z-50 mt-1.5 flex w-84 flex-col overflow-hidden rounded-[9px] border border-[var(--border-strong)] bg-[var(--bg-popover)] shadow-[var(--shadow-popover)]',
+            'animate-popover absolute top-full z-50 mt-1.5 flex w-88 flex-col overflow-hidden rounded-[9px] border border-[var(--border-strong)] bg-[var(--bg-popover)] shadow-[var(--shadow-popover)]',
             align === 'right' ? 'right-0' : 'left-0'
           )}
         >
-          {/* Search & Locality Filter Header */}
+          {/* Search & Locality / Free / Visibility Filter Header */}
           <div className="space-y-2 border-b border-[var(--border-hairline)] p-2.5">
             <div className="relative">
               <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--fg-muted)]" />
@@ -229,23 +279,41 @@ export function ModelSelector({
             </div>
 
             <div className="flex items-center gap-1 text-[11px]">
-              {(['all', 'local', 'cloud'] as const).map((t) => (
+              {(['all', 'local', 'cloud', 'free'] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
                   onClick={() => setLocTab(t)}
                   className={clsx(
-                    'rounded-[5px] px-2 py-0.5 font-medium capitalize transition-colors cursor-pointer',
+                    'rounded-[5px] px-1.75 py-0.5 font-medium capitalize transition-colors cursor-pointer',
                     locTab === t
                       ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
                       : 'text-[var(--fg-muted)] hover:text-[var(--fg-secondary)]'
                   )}
                 >
-                  {t}
+                  {t === 'free' ? 'Free ($0)' : t}
                 </button>
               ))}
-              <span className="ml-auto font-mono text-[10.5px] text-[var(--fg-muted)]">
-                {filtered.length} model{filtered.length === 1 ? '' : 's'}
+
+              {hiddenCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowHidden((v) => !v)}
+                  title={showHidden ? 'Hide hidden models' : `Show ${hiddenCount} hidden model(s)`}
+                  className={clsx(
+                    'inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer',
+                    showHidden
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'text-[var(--fg-muted)] hover:text-[var(--fg-secondary)]'
+                  )}
+                >
+                  {showHidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                  {hiddenCount}
+                </button>
+              )}
+
+              <span className="ml-auto font-mono text-[10.5px] text-[var(--fg-muted)] tabular-nums">
+                {filtered.length}
               </span>
             </div>
           </div>
@@ -253,33 +321,66 @@ export function ModelSelector({
           <div className="max-h-76 overflow-y-auto p-1.5">
             {/* Auto Intelligent Router Option */}
             {allowAuto && enabledProviders.length > 0 && !query.trim() && (
-              <button
-                type="button"
-                onClick={() => {
-                  onChange({ configId: 'auto', modelId: 'auto' })
-                  setOpen(false)
-                }}
+              <div
                 className={clsx(
-                  'mb-1 flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 text-left transition-colors cursor-pointer',
+                  'mb-1 flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 transition-colors',
                   isAuto
                     ? 'bg-[var(--violet-soft)] text-[var(--fg-primary)]'
                     : 'hover:bg-[var(--bg-hover)]'
                 )}
               >
-                <div className="flex min-w-0 items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (locTab === 'free' && routerPref !== 'free-only') {
+                      void updateSettings({ routerLocalityPreference: 'free-only' })
+                    } else if (locTab === 'local' && routerPref !== 'local-only') {
+                      void updateSettings({ routerLocalityPreference: 'local-only' })
+                    }
+                    onChange({ configId: 'auto', modelId: 'auto' })
+                    setOpen(false)
+                  }}
+                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                >
                   <ProviderGlyph kind="auto" size="sm" />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 text-[12px] font-medium">
-                      <span>Auto (Intelligent Router)</span>
+                      <span>
+                        {locTab === 'free'
+                          ? 'Auto (Free & Local $0 Only)'
+                          : locTab === 'local'
+                            ? 'Auto (Local Hardware Only)'
+                            : 'Auto (Intelligent Router)'}
+                      </span>
                       <Sparkles className="h-3 w-3 text-[var(--violet)]" />
                     </div>
                     <div className="truncate text-[10.5px] text-[var(--fg-muted)]">
-                      Matches task complexity, capabilities, cost &amp; privacy
+                      {locTab === 'free' || routerPref === 'free-only'
+                        ? 'Strictly routes across $0 Free & Local models'
+                        : locTab === 'local' || routerPref === 'local-only'
+                          ? 'Strictly routes across local models only'
+                          : 'Matches task complexity, capabilities, cost & privacy'}
                     </div>
                   </div>
+                </button>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {routerPref === 'free-only' && locTab === 'all' && (
+                    <button
+                      type="button"
+                      title="Click to switch Auto Router back to Balanced (all visible models)"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void updateSettings({ routerLocalityPreference: 'balanced' })
+                      }}
+                      className="rounded-[4px] border border-[var(--ok)]/40 bg-[var(--ok-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ok)] hover:opacity-85 cursor-pointer"
+                    >
+                      $0 only ×
+                    </button>
+                  )}
+                  {isAuto && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--violet)]" />}
                 </div>
-                {isAuto && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--violet)]" />}
-              </button>
+              </div>
             )}
 
             {/* Model items */}
@@ -287,7 +388,9 @@ export function ModelSelector({
               <div className="px-3 py-5 text-center text-[11.5px] text-[var(--fg-muted)]">
                 {enabledProviders.length === 0
                   ? 'No AI providers configured yet.'
-                  : 'No models matched your filter.'}
+                  : hiddenCount > 0 && !showHidden
+                    ? `No visible models matched (${hiddenCount} hidden).`
+                    : 'No models matched your filter.'}
               </div>
             ) : (
               filtered.map((item) => {
@@ -300,27 +403,33 @@ export function ModelSelector({
                       ? 'danger'
                       : 'warn'
                 return (
-                  <button
+                  <div
                     key={item.key}
-                    type="button"
-                    onClick={() => {
-                      onChange({ configId: item.configId, modelId: item.modelId })
-                      setOpen(false)
-                    }}
                     className={clsx(
-                      'flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.75 text-left transition-colors cursor-pointer',
-                      selected ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]'
+                      'group flex w-full items-center justify-between gap-1.5 rounded-[6px] px-2 py-1.5 transition-colors',
+                      selected ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]',
+                      item.hidden && 'opacity-55'
                     )}
                   >
-                    <div className="flex min-w-0 items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChange({ configId: item.configId, modelId: item.modelId })
+                        setOpen(false)
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                    >
                       <ProviderGlyph kind={item.providerKind} size="sm" />
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate font-mono text-[12px] font-medium text-[var(--fg-primary)]">
                             {item.modelId}
                           </span>
                           {item.favorite && (
                             <Star className="h-2.75 w-2.75 shrink-0 fill-[var(--warn)] text-[var(--warn)]" />
+                          )}
+                          {item.locality === 'cloud' && item.isFree && (
+                            <Badge tone="ok">Free</Badge>
                           )}
                         </div>
                         <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--fg-muted)]">
@@ -333,9 +442,31 @@ export function ModelSelector({
                           )}
                         </div>
                       </div>
-                    </div>
+                    </button>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1">
+                      {item.isRegistryBacked && (
+                        <button
+                          type="button"
+                          title={item.hidden ? 'Unhide model' : 'Hide model from lists'}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void setModelPreference(item.configId, item.modelId, {
+                              hidden: !item.hidden
+                            })
+                          }}
+                          className={clsx(
+                            'rounded-[4px] p-1 text-[var(--fg-muted)] transition-opacity hover:bg-[var(--bg-active)] hover:text-[var(--fg-primary)] cursor-pointer',
+                            item.hidden ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                          )}
+                        >
+                          {item.hidden ? (
+                            <Eye className="h-3 w-3 text-[var(--accent)]" />
+                          ) : (
+                            <EyeOff className="h-3 w-3" />
+                          )}
+                        </button>
+                      )}
                       <Badge tone={item.locality === 'local' ? 'ok' : 'accent'}>
                         {item.locality === 'local' ? (
                           <HardDrive className="h-2.5 w-2.5" />
@@ -346,13 +477,13 @@ export function ModelSelector({
                       </Badge>
                       {selected && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
                     </div>
-                  </button>
+                  </div>
                 )
               })
             )}
 
             {/* Manual custom model ID entry when provider hasn't refreshed models yet */}
-            {enabledProviders.length > 0 && entries.length === 0 && (
+            {enabledProviders.length > 0 && allEntries.length === 0 && (
               <div className="mt-1 space-y-1.5 border-t border-[var(--border-hairline)] p-2">
                 <div className="text-[11px] text-[var(--fg-secondary)]">
                   Enter model ID manually on {enabledProviders[0]?.name}:
@@ -396,7 +527,7 @@ export function ModelSelector({
               >
                 <span className="inline-flex items-center gap-1.5">
                   <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  Manage Models &amp; Providers
+                  Manage &amp; Hide Models
                 </span>
                 <span className="text-[10.5px] text-[var(--fg-muted)]">^7</span>
               </button>

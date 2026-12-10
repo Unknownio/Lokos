@@ -19,6 +19,7 @@ export interface HttpRequest {
   method?: 'GET' | 'POST' | 'DELETE'
   headers?: Record<string, string>
   body?: unknown
+  rawBody?: Uint8Array
   /** Total time until response headers arrive, and max idle time between stream chunks. */
   timeoutMs: number
   signal?: AbortSignal
@@ -149,13 +150,15 @@ export class HttpClient {
     let res: Awaited<ReturnType<typeof fetch>>
     try {
       const headers: Record<string, string> = { accept: 'application/json', ...req.headers }
-      let body: string | undefined
-      if (req.body !== undefined) {
+      let body: string | Uint8Array | undefined
+      if (req.rawBody !== undefined) {
+        body = req.rawBody
+      } else if (req.body !== undefined) {
         headers['content-type'] = 'application/json'
         body = JSON.stringify(req.body)
       }
       res = await fetch(req.url, {
-        method: req.method ?? (body ? 'POST' : 'GET'),
+        method: req.method ?? (body !== undefined ? 'POST' : 'GET'),
         headers,
         body,
         redirect: 'manual',

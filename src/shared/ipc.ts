@@ -28,7 +28,17 @@ import type {
   RoutingRuleInput,
   SecurityStatus,
   StreamEvent,
-  UpdateStatusDTO
+  UpdateStatusDTO,
+  AgentDTO,
+  AgentInput,
+  AgentRunDetailDTO,
+  AgentRunSummaryDTO,
+  AgentStreamPayload,
+  AgentToolDescriptor,
+  ScreenCaptureSourceDTO,
+  ScreenFrameDTO,
+  WorkspaceFileIndexStatusDTO,
+  WorkspaceFolderSnapshotDTO
 } from './types'
 
 export interface ActivityEntry {
@@ -69,6 +79,10 @@ export interface IpcInvokeMap {
     req: { configId: string; modelId: string; patch: ModelPreferencePatch }
     res: RegistryModelDTO | null
   }
+  'models:setBulkHidden': {
+    req: { items: { configId: string; modelId: string }[]; hidden: boolean | null }
+    res: void
+  }
 
   /* Prompt Library */
   'prompts:list': { req: void; res: PromptTemplateDTO[] }
@@ -78,8 +92,9 @@ export interface IpcInvokeMap {
   'prompts:export': { req: void; res: PromptCollectionExport }
   'prompts:import': { req: PromptCollectionExport; res: { imported: number } }
 
-  /* User-Controlled Application Memory (separate from conversations) */
+  /* User-Controlled Universal Cross-Model Memory (separate from conversations) */
   'memory:list': { req: void; res: MemoryItemDTO[] }
+  'memory:search': { req: { query: string; limit?: number }; res: MemoryItemDTO[] }
   'memory:create': { req: MemoryItemInput; res: MemoryItemDTO }
   'memory:update': { req: { id: string; input: MemoryItemInput }; res: MemoryItemDTO }
   'memory:delete': { req: { id: string }; res: void }
@@ -107,6 +122,14 @@ export interface IpcInvokeMap {
   'conversations:update': { req: { id: string; patch: ConversationUpdatePatch }; res: ConversationSummaryDTO }
   'conversations:delete': { req: { id: string }; res: void }
   'conversations:export': { req: { id: string; format: 'markdown' | 'json' }; res: { filename: string; content: string } }
+  'conversations:compact': {
+    req: { id: string; keepRecentMessages?: number }
+    res: ConversationDetailDTO
+  }
+  'conversations:clearCompaction': {
+    req: { id: string }
+    res: ConversationDetailDTO
+  }
 
   /* Multi-Model Streaming Chat (supports configId: 'auto' for Intelligent Routing) */
   'chat:send': {
@@ -185,6 +208,67 @@ export interface IpcInvokeMap {
   'updates:status': { req: void; res: UpdateStatusDTO }
   'updates:check': { req: void; res: UpdateStatusDTO }
 
+  /* Phase 4: Agents, Workspace Folders, Voice Transcription, Screen Watch & Computer Control */
+  'agents:tools': { req: void; res: AgentToolDescriptor[] }
+  'agents:list': { req: void; res: AgentDTO[] }
+  'agents:create': { req: AgentInput; res: AgentDTO }
+  'agents:update': { req: { id: string; input: AgentInput }; res: AgentDTO }
+  'agents:delete': { req: { id: string }; res: void }
+  'agents:pickFolder': { req: void; res: string | null }
+  'agents:snapshotFolder': { req: { folderPath?: string }; res: WorkspaceFolderSnapshotDTO | null }
+  'agents:runs:list': { req: { agentId: string }; res: AgentRunSummaryDTO[] }
+  'agents:runs:get': { req: { id: string }; res: AgentRunDetailDTO }
+  'agents:runs:create': { req: { agentId: string; title?: string }; res: AgentRunDetailDTO }
+  'agents:runs:delete': { req: { id: string }; res: void }
+  'agents:runs:compact': {
+    req: { id: string; keepRecentTurns?: number }
+    res: AgentRunDetailDTO
+  }
+  'agents:runs:clearCompaction': {
+    req: { id: string }
+    res: AgentRunDetailDTO
+  }
+  'agents:fileMap:get': {
+    req: { agentId: string }
+    res: WorkspaceFileIndexStatusDTO[]
+  }
+  'agents:fileMap:build': {
+    req: { requestId: string; agentId: string; force?: boolean }
+    res: WorkspaceFileIndexStatusDTO[]
+  }
+  'agents:execute': {
+    req: {
+      runRequestId: string
+      agentId: string
+      runId: string
+      prompt: string
+      includeScreenFrame?: boolean
+      screenSourceId?: string | null
+      overrideConfigId?: string | null
+      overrideModelId?: string | null
+      escalationContext?: string | null
+    }
+    res: AgentRunDetailDTO
+  }
+  'agents:cancel': { req: { runRequestId: string }; res: void }
+  'agents:resolveApproval': {
+    req: {
+      approvalId: string
+      decision: 'approve-once' | 'approve-session' | 'deny'
+    }
+    res: void
+  }
+  'screen:sources': { req: void; res: ScreenCaptureSourceDTO[] }
+  'screen:capture': { req: { sourceId?: string | null }; res: ScreenFrameDTO }
+  'voice:transcribe': {
+    req: {
+      audioBase64: string
+      mimeType: string
+      configId?: string | null
+    }
+    res: { text: string; providerName: string }
+  }
+
   'activity:recent': { req: { limit: number }; res: ActivityEntry[] }
 }
 
@@ -211,7 +295,17 @@ export interface IpcEventMap {
   }
   'ollama:pullProgress': { requestId: string; progress: OllamaPullProgress }
   'providers:changed': void
+  'memory:changed': void
   'updates:changed': UpdateStatusDTO
+  'agents:stream': AgentStreamPayload
+  'agents:emergencyStopped': { count: number }
+  'agents:fileMapProgress': {
+    requestId: string
+    folderPath: string
+    completed: number
+    total: number
+    modelLabel: string
+  }
 }
 
 export type IpcEventName = keyof IpcEventMap
@@ -241,6 +335,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'ollama:pull',
   'models:registry',
   'models:setPreference',
+  'models:setBulkHidden',
   'prompts:list',
   'prompts:create',
   'prompts:update',
@@ -248,6 +343,7 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'prompts:export',
   'prompts:import',
   'memory:list',
+  'memory:search',
   'memory:create',
   'memory:update',
   'memory:delete',
@@ -262,6 +358,8 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'conversations:update',
   'conversations:delete',
   'conversations:export',
+  'conversations:compact',
+  'conversations:clearCompaction',
   'chat:send',
   'chat:editAndSend',
   'chat:regenerate',
@@ -280,6 +378,27 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'comparison:continueInChat',
   'updates:status',
   'updates:check',
+  'agents:tools',
+  'agents:list',
+  'agents:create',
+  'agents:update',
+  'agents:delete',
+  'agents:pickFolder',
+  'agents:snapshotFolder',
+  'agents:runs:list',
+  'agents:runs:get',
+  'agents:runs:create',
+  'agents:runs:delete',
+  'agents:runs:compact',
+  'agents:runs:clearCompaction',
+  'agents:fileMap:get',
+  'agents:fileMap:build',
+  'agents:execute',
+  'agents:cancel',
+  'agents:resolveApproval',
+  'screen:sources',
+  'screen:capture',
+  'voice:transcribe',
   'activity:recent'
 ]
 
@@ -289,5 +408,9 @@ export const IPC_EVENTS: IpcEventName[] = [
   'comparison:stream',
   'ollama:pullProgress',
   'providers:changed',
-  'updates:changed'
+  'memory:changed',
+  'updates:changed',
+  'agents:stream',
+  'agents:emergencyStopped',
+  'agents:fileMapProgress'
 ]

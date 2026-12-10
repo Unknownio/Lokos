@@ -1,8 +1,16 @@
 import { create } from 'zustand'
 import type { ActivityEntry } from '@shared/ipc'
 import type {
+  AgentDTO,
+  AgentInput,
+  AgentRunDetailDTO,
+  AgentRunSummaryDTO,
+  AgentStreamPayload,
+  AgentToolDescriptor,
+  AgentToolTraceDTO,
   AppInfo,
   AppSettings,
+  CloudEscalationPromptDTO,
   ComparisonResultDTO,
   ComparisonRunDTO,
   ComparisonTargetInput,
@@ -12,11 +20,14 @@ import type {
   ConversationSummaryDTO,
   ConversationUpdatePatch,
   GenerationParams,
+  MemoryCategory,
   MemoryItemDTO,
   MemoryItemInput,
+  MemorySource,
   MessageAttachmentInput,
   ModelInfo,
   ModelPreferencePatch,
+  PendingAgentApprovalDTO,
   PromptCollectionExport,
   PromptTemplateDTO,
   PromptTemplateInput,
@@ -26,6 +37,7 @@ import type {
   RoutingDecisionDTO,
   RoutingRuleDTO,
   RoutingRuleInput,
+  ScreenFrameDTO,
   SecurityStatus,
   StreamEvent,
   UpdateStatusDTO
@@ -96,6 +108,15 @@ export interface ActiveComparisonState {
   panels: Record<string, LiveComparisonPanel>
 }
 
+export interface ActiveAgentStreamState {
+  runRequestId: string
+  runId: string
+  prompt: string
+  text: string
+  traces: AgentToolTraceDTO[]
+  capturedFrame: ScreenFrameDTO | null
+}
+
 interface AppState {
   ready: boolean
   bootError: string | null
@@ -116,6 +137,16 @@ interface AppState {
   comparisonRuns: ComparisonRunDTO[]
   selectedComparisonRun: ComparisonRunDTO | null
   activeComparison: ActiveComparisonState | null
+  agentTools: AgentToolDescriptor[]
+  agents: AgentDTO[]
+  selectedAgentId: string | null
+  agentRuns: AgentRunSummaryDTO[]
+  activeAgentRun: AgentRunDetailDTO | null
+  activeAgentStream: ActiveAgentStreamState | null
+  pendingAgentApproval: PendingAgentApprovalDTO | null
+  pendingCloudEscalation: CloudEscalationPromptDTO | null
+  compactingConversationId: string | null
+  compactingAgentRunId: string | null
   testingIds: Record<string, boolean>
   refreshingIds: Record<string, boolean>
   activity: ActivityEntry[]
@@ -125,6 +156,13 @@ interface AppState {
   sidebarCollapsed: boolean
   contextPanelOpen: boolean
   searchPaletteOpen: boolean
+  memoryModalOpen: boolean
+  memoryDraftSeed: {
+    key?: string
+    content: string
+    category?: MemoryCategory
+    source?: MemorySource
+  } | null
   updateStatus: UpdateStatusDTO
   toasts: ToastItem[]
 
@@ -135,6 +173,16 @@ interface AppState {
   toggleSidebar: () => void
   toggleContextPanel: (force?: boolean) => void
   setSearchPaletteOpen: (open: boolean) => void
+  openMemoryModal: (
+    seed?: {
+      key?: string
+      content: string
+      category?: MemoryCategory
+      source?: MemorySource
+    } | null
+  ) => void
+  closeMemoryModal: () => void
+  reloadMemory: () => Promise<void>
   beginBlankChat: () => void
   setUpdateStatus: (status: UpdateStatusDTO) => void
   checkForUpdates: (notify?: boolean) => Promise<UpdateStatusDTO>
@@ -155,6 +203,11 @@ interface AppState {
 
   /* Unified Model Registry */
   setModelPreference: (configId: string, modelId: string, patch: ModelPreferencePatch) => Promise<void>
+  setBulkModelsHidden: (
+    items: { configId: string; modelId: string }[],
+    hidden: boolean | null,
+    toastMsg?: string
+  ) => Promise<void>
 
   /* Prompt Library */
   createPrompt: (input: PromptTemplateInput) => Promise<PromptTemplateDTO>
@@ -186,6 +239,8 @@ interface AppState {
   }) => Promise<ConversationDetailDTO>
   updateConversation: (id: string, patch: ConversationUpdatePatch) => Promise<void>
   deleteConversation: (id: string) => Promise<void>
+  compactConversation: (id: string) => Promise<void>
+  clearConversationCompaction: (id: string) => Promise<void>
 
   /* Streaming Chat */
   handleStreamEvent: (payload: {
@@ -253,6 +308,32 @@ interface AppState {
   selectPreferredComparison: (runId: string, resultId: string | null) => Promise<void>
   continueComparisonInChat: (runId: string, resultId: string) => Promise<void>
   deleteComparisonRun: (id: string) => Promise<void>
+
+  /* Phase 4: Agents, Workspace Folders, Screen Watch & Computer Control */
+  selectAgent: (agentId: string) => Promise<void>
+  createAgent: (input: AgentInput) => Promise<AgentDTO>
+  updateAgent: (id: string, input: AgentInput) => Promise<AgentDTO>
+  deleteAgent: (id: string) => Promise<void>
+  attachFolderToAgent: (agentId: string, explicitPath?: string) => Promise<string | null>
+  removeFolderFromAgent: (agentId: string, folderPath: string) => Promise<void>
+  openFolderInCodingAgent: (explicitPath?: string) => Promise<void>
+  startAgentRun: (agentId?: string) => Promise<AgentRunDetailDTO | null>
+  openAgentRun: (runId: string) => Promise<AgentRunDetailDTO>
+  deleteAgentRun: (runId: string) => Promise<void>
+  compactAgentRun: (runId: string) => Promise<void>
+  clearAgentRunCompaction: (runId: string) => Promise<void>
+  dismissCloudEscalation: () => void
+  handleAgentStream: (payload: AgentStreamPayload) => void
+  executeAgentTurn: (input: {
+    prompt: string
+    includeScreenFrame?: boolean
+    screenSourceId?: string | null
+    overrideConfigId?: string | null
+    overrideModelId?: string | null
+    escalationContext?: string | null
+  }) => Promise<string | null>
+  cancelAgentTurn: () => Promise<void>
+  resolveAgentApproval: (decision: 'approve-once' | 'approve-session' | 'deny') => Promise<void>
 }
 
 function applyThemeToDom(theme: AppSettings['theme']): void {
@@ -285,7 +366,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     routerRetryDelayMs: 800,
     routerMaxCostUsd: null,
     routerMaxLatencyMs: null,
-    checkUpdatesOnStartup: true
+    checkUpdatesOnStartup: true,
+    autoCompactThresholdTokens: 24000
   },
   providers: [],
   modelsByConfig: {},
@@ -300,6 +382,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   comparisonRuns: [],
   selectedComparisonRun: null,
   activeComparison: null,
+  agentTools: [],
+  agents: [],
+  selectedAgentId: null,
+  agentRuns: [],
+  activeAgentRun: null,
+  activeAgentStream: null,
+  pendingAgentApproval: null,
+  pendingCloudEscalation: null,
+  compactingConversationId: null,
+  compactingAgentRunId: null,
   testingIds: {},
   refreshingIds: {},
   activity: [],
@@ -309,6 +401,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   sidebarCollapsed: false,
   contextPanelOpen: false,
   searchPaletteOpen: false,
+  memoryModalOpen: false,
+  memoryDraftSeed: null,
   updateStatus: {
     state: 'idle',
     currentVersion: '0.3.0',
@@ -357,6 +451,19 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setSearchPaletteOpen(open) {
     set({ searchPaletteOpen: open })
+  },
+
+  openMemoryModal(seed = null) {
+    set({ memoryModalOpen: true, memoryDraftSeed: seed })
+  },
+
+  closeMemoryModal() {
+    set({ memoryModalOpen: false, memoryDraftSeed: null })
+  },
+
+  async reloadMemory() {
+    const memoryItems = await ipcInvoke('memory:list')
+    set({ memoryItems })
   },
 
   beginBlankChat() {
@@ -408,7 +515,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         routingRules,
         comparisonRuns,
         activity,
-        updateStatus
+        updateStatus,
+        agentTools,
+        agents
       ] = await Promise.all([
         ipcInvoke('app:info'),
         ipcInvoke('app:securityStatus'),
@@ -422,7 +531,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         ipcInvoke('router:rules:list'),
         ipcInvoke('comparison:list', { limit: 30 }),
         ipcInvoke('activity:recent', { limit: 40 }),
-        ipcInvoke('updates:status')
+        ipcInvoke('updates:status'),
+        ipcInvoke('agents:tools'),
+        ipcInvoke('agents:list')
       ])
       applyThemeToDom(settings.theme)
       const cachedEntries = await Promise.all(
@@ -438,9 +549,19 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeConversation = await ipcInvoke('conversations:get', { id: conversations[0].id })
       }
 
+      const initialAgentId = agents[0]?.id ?? null
+      let agentRuns: AgentRunSummaryDTO[] = []
+      let activeAgentRun: AgentRunDetailDTO | null = null
+      if (initialAgentId) {
+        agentRuns = await ipcInvoke('agents:runs:list', { agentId: initialAgentId })
+        if (agentRuns[0]) {
+          activeAgentRun = await ipcInvoke('agents:runs:get', { id: agentRuns[0].id })
+        }
+      }
+
       // Compute initial chatTarget from activeConversation, global default, favorite, or enabled provider
       const chatEligible = registryModels.filter(
-        (m) => m.providerEnabled && m.type !== 'embedding' && m.type !== 'image'
+        (m) => !m.hidden && m.providerEnabled && m.type !== 'embedding' && m.type !== 'image'
       )
       let chatTarget = { configId: '', modelId: '' }
       if (activeConversation?.modelId === 'auto') {
@@ -476,6 +597,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         routingRules,
         comparisonRuns,
         selectedComparisonRun: comparisonRuns[0] ?? null,
+        agentTools,
+        agents,
+        selectedAgentId: initialAgentId,
+        agentRuns,
+        activeAgentRun,
         activity,
         updateStatus,
         selectedProviderId: providers[0]?.id ?? null
@@ -497,7 +623,44 @@ export const useAppStore = create<AppState>((set, get) => ({
   async reloadRegistry() {
     try {
       const registryModels = await ipcInvoke('models:registry')
-      set({ registryModels })
+      set((st) => {
+        const isBlankOrDraft =
+          !st.activeConversation || st.activeConversation.messages.length === 0
+        const cur = st.chatTarget
+        if (
+          isBlankOrDraft &&
+          cur.configId &&
+          cur.configId !== 'auto' &&
+          cur.modelId &&
+          cur.modelId !== 'auto'
+        ) {
+          const matched = registryModels.find(
+            (m) => m.configId === cur.configId && m.modelId === cur.modelId
+          )
+          if (matched?.hidden) {
+            const visibleOnSame = registryModels.find(
+              (m) =>
+                !m.hidden &&
+                m.configId === cur.configId &&
+                m.providerEnabled &&
+                m.type !== 'embedding' &&
+                m.type !== 'image'
+            )
+            const visibleAny = registryModels.find(
+              (m) =>
+                !m.hidden && m.providerEnabled && m.type !== 'embedding' && m.type !== 'image'
+            )
+            const fallback = visibleOnSame ?? visibleAny
+            if (fallback) {
+              return {
+                registryModels,
+                chatTarget: { configId: fallback.configId, modelId: fallback.modelId }
+              }
+            }
+          }
+        }
+        return { registryModels }
+      })
     } catch {
       // non-fatal
     }
@@ -596,6 +759,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   async setModelPreference(configId, modelId, patch) {
     await ipcInvoke('models:setPreference', { configId, modelId, patch })
     await get().reloadRegistry()
+  },
+
+  async setBulkModelsHidden(items, hidden, toastMsg) {
+    await ipcInvoke('models:setBulkHidden', { items, hidden })
+    await get().reloadRegistry()
+    if (toastMsg) get().pushToast('ok', toastMsg)
   },
 
   /* --------------------------- Prompt Library --------------------------- */
@@ -705,7 +874,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (configId === undefined || modelId === undefined) {
       const s = get().settings
       const reg = get().registryModels.filter(
-        (m) => m.providerEnabled && m.type !== 'embedding' && m.type !== 'image'
+        (m) => !m.hidden && m.providerEnabled && m.type !== 'embedding' && m.type !== 'image'
       )
       if (s.defaultConfigId && s.defaultModelId) {
         configId = s.defaultConfigId
@@ -808,6 +977,9 @@ export const useAppStore = create<AppState>((set, get) => ({
             {
               id: `optimistic_${requestId}`,
               conversationId: input.conversationId,
+              seq:
+                (st.activeConversation.messages[st.activeConversation.messages.length - 1]?.seq ??
+                  0) + 1,
               role: 'user',
               content: input.content,
               attachments: input.attachments.map((a, idx) => ({ ...a, id: `att_${idx}` })),
@@ -1104,5 +1276,337 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? (comparisonRuns[0] ?? null)
           : st.selectedComparisonRun
     }))
+  },
+
+  /* --------- Phase 4: Agents, Workspace Folders, Voice & Screen --------- */
+
+  async compactConversation(id) {
+    set({ compactingConversationId: id })
+    try {
+      const detail = await ipcInvoke('conversations:compact', { id, keepRecentMessages: 4 })
+      const conversations = await ipcInvoke('conversations:list', {})
+      set((st) => ({
+        conversations,
+        activeConversation: st.activeConversation?.id === id ? detail : st.activeConversation
+      }))
+      get().pushToast(
+        'ok',
+        `Context compacted (summarized messages 1–${detail.compactedUpToSeq ?? 0} to save tokens)`
+      )
+    } catch (e) {
+      get().pushToast('error', (e as Error).message)
+    } finally {
+      set({ compactingConversationId: null })
+    }
+  },
+
+  async clearConversationCompaction(id) {
+    try {
+      const detail = await ipcInvoke('conversations:clearCompaction', { id })
+      const conversations = await ipcInvoke('conversations:list', {})
+      set((st) => ({
+        conversations,
+        activeConversation: st.activeConversation?.id === id ? detail : st.activeConversation
+      }))
+      get().pushToast('info', 'Restored full uncompacted conversation context')
+    } catch (e) {
+      get().pushToast('error', (e as Error).message)
+    }
+  },
+
+  async selectAgent(agentId) {
+    set({ selectedAgentId: agentId, activeAgentRun: null, pendingCloudEscalation: null })
+    const agentRuns = await ipcInvoke('agents:runs:list', { agentId })
+    let activeAgentRun: AgentRunDetailDTO | null = null
+    if (agentRuns[0]) {
+      activeAgentRun = await ipcInvoke('agents:runs:get', { id: agentRuns[0].id })
+    }
+    set({ agentRuns, activeAgentRun })
+  },
+
+  async createAgent(input) {
+    const created = await ipcInvoke('agents:create', input)
+    const agents = await ipcInvoke('agents:list')
+    set({
+      agents,
+      selectedAgentId: created.id,
+      agentRuns: [],
+      activeAgentRun: null
+    })
+    void get().reloadActivity()
+    get().pushToast('ok', `Created agent “${created.name}”`)
+    return created
+  },
+
+  async updateAgent(id, input) {
+    const updated = await ipcInvoke('agents:update', { id, input })
+    const agents = await ipcInvoke('agents:list')
+    set({ agents })
+    return updated
+  },
+
+  async deleteAgent(id) {
+    const target = get().agents.find((a) => a.id === id)
+    await ipcInvoke('agents:delete', { id })
+    const agents = await ipcInvoke('agents:list')
+    const nextId = agents[0]?.id ?? null
+    set({ agents, selectedAgentId: nextId, agentRuns: [], activeAgentRun: null })
+    if (nextId) await get().selectAgent(nextId)
+    void get().reloadActivity()
+    get().pushToast('info', `Deleted agent “${target?.name ?? 'agent'}”`)
+  },
+
+  async attachFolderToAgent(agentId, explicitPath) {
+    const ag = get().agents.find((a) => a.id === agentId)
+    if (!ag) return null
+    const picked = explicitPath ?? (await ipcInvoke('agents:pickFolder'))
+    if (!picked) return null
+    const nextFolders = Array.from(new Set([...ag.workspaceFolders, picked]))
+    await get().updateAgent(ag.id, {
+      name: ag.name,
+      description: ag.description,
+      rolePrompt: ag.rolePrompt,
+      configId: ag.configId,
+      modelId: ag.modelId,
+      workspaceFolders: nextFolders,
+      enabledTools: ag.enabledTools,
+      approvalMode: ag.approvalMode,
+      maxSteps: ag.maxSteps,
+      voiceAutoSpeak: ag.voiceAutoSpeak,
+      screenWatchEnabled: ag.screenWatchEnabled,
+      screenSourceId: ag.screenSourceId,
+      useFreeFileMap: ag.useFreeFileMap,
+      promptCloudEscalation: ag.promptCloudEscalation
+    })
+    get().pushToast('ok', `Attached folder “${picked}”`)
+    return picked
+  },
+
+  async removeFolderFromAgent(agentId, folderPath) {
+    const ag = get().agents.find((a) => a.id === agentId)
+    if (!ag) return
+    await get().updateAgent(ag.id, {
+      name: ag.name,
+      description: ag.description,
+      rolePrompt: ag.rolePrompt,
+      configId: ag.configId,
+      modelId: ag.modelId,
+      workspaceFolders: ag.workspaceFolders.filter((f) => f !== folderPath),
+      enabledTools: ag.enabledTools,
+      approvalMode: ag.approvalMode,
+      maxSteps: ag.maxSteps,
+      voiceAutoSpeak: ag.voiceAutoSpeak,
+      screenWatchEnabled: ag.screenWatchEnabled,
+      screenSourceId: ag.screenSourceId,
+      useFreeFileMap: ag.useFreeFileMap,
+      promptCloudEscalation: ag.promptCloudEscalation
+    })
+  },
+
+  async openFolderInCodingAgent(explicitPath) {
+    const coder =
+      get().agents.find((a) => a.id === 'builtin-agent-coder') ??
+      get().agents.find((a) => a.enabledTools.includes('read_workspace_file')) ??
+      get().agents[0]
+    if (!coder) return
+    const attached = await get().attachFolderToAgent(coder.id, explicitPath)
+    if (!attached) return
+    await get().selectAgent(coder.id)
+    window.location.hash = 'agents'
+    set({ section: 'agents' })
+  },
+
+  async startAgentRun(agentId) {
+    const id = agentId ?? get().selectedAgentId
+    if (!id) return null
+    const created = await ipcInvoke('agents:runs:create', { agentId: id })
+    const agentRuns = await ipcInvoke('agents:runs:list', { agentId: id })
+    set({ agentRuns, activeAgentRun: created, pendingCloudEscalation: null })
+    return created
+  },
+
+  async openAgentRun(runId) {
+    const detail = await ipcInvoke('agents:runs:get', { id: runId })
+    set({ activeAgentRun: detail, pendingCloudEscalation: null })
+    return detail
+  },
+
+  async compactAgentRun(runId) {
+    set({ compactingAgentRunId: runId })
+    try {
+      const detail = await ipcInvoke('agents:runs:compact', { id: runId, keepRecentTurns: 4 })
+      const agentId = get().selectedAgentId
+      const agentRuns = agentId ? await ipcInvoke('agents:runs:list', { agentId }) : get().agentRuns
+      set((st) => ({
+        agentRuns,
+        activeAgentRun: st.activeAgentRun?.id === runId ? detail : st.activeAgentRun
+      }))
+      get().pushToast(
+        'ok',
+        `Agent session compacted (summarized turns 1–${detail.compactedUpToSeq ?? 0} to save tokens)`
+      )
+    } catch (e) {
+      get().pushToast('error', (e as Error).message)
+    } finally {
+      set({ compactingAgentRunId: null })
+    }
+  },
+
+  async clearAgentRunCompaction(runId) {
+    try {
+      const detail = await ipcInvoke('agents:runs:clearCompaction', { id: runId })
+      const agentId = get().selectedAgentId
+      const agentRuns = agentId ? await ipcInvoke('agents:runs:list', { agentId }) : get().agentRuns
+      set((st) => ({
+        agentRuns,
+        activeAgentRun: st.activeAgentRun?.id === runId ? detail : st.activeAgentRun
+      }))
+      get().pushToast('info', 'Restored full uncompacted agent session history')
+    } catch (e) {
+      get().pushToast('error', (e as Error).message)
+    }
+  },
+
+  dismissCloudEscalation() {
+    set({ pendingCloudEscalation: null })
+  },
+
+  async deleteAgentRun(runId) {
+    const agentId = get().selectedAgentId
+    await ipcInvoke('agents:runs:delete', { id: runId })
+    if (!agentId) return
+    const agentRuns = await ipcInvoke('agents:runs:list', { agentId })
+    let nextActive = get().activeAgentRun
+    if (nextActive?.id === runId) {
+      nextActive = agentRuns[0]
+        ? await ipcInvoke('agents:runs:get', { id: agentRuns[0].id })
+        : null
+    }
+    set({ agentRuns, activeAgentRun: nextActive })
+  },
+
+  handleAgentStream(payload) {
+    set((st) => {
+      const cur = st.activeAgentStream
+      if (!cur || cur.runRequestId !== payload.runRequestId) return st
+
+      if (payload.kind === 'delta' && payload.text) {
+        return {
+          activeAgentStream: { ...cur, text: cur.text + payload.text }
+        }
+      }
+      if (payload.kind === 'step-reset-delta') {
+        return {
+          activeAgentStream: { ...cur, text: payload.text ? `${payload.text}\n\n` : '' }
+        }
+      }
+      if (payload.kind === 'screen-frame' && payload.screenFrame) {
+        return {
+          activeAgentStream: { ...cur, capturedFrame: payload.screenFrame }
+        }
+      }
+      if (payload.kind === 'tool-trace' && payload.trace) {
+        const idx = cur.traces.findIndex((t) => t.id === payload.trace!.id)
+        const nextTraces =
+          idx >= 0
+            ? cur.traces.map((t, i) => (i === idx ? payload.trace! : t))
+            : [...cur.traces, payload.trace]
+        return {
+          activeAgentStream: { ...cur, traces: nextTraces }
+        }
+      }
+      if (payload.kind === 'approval-required' && payload.approval) {
+        return {
+          pendingAgentApproval: payload.approval
+        }
+      }
+      if (payload.kind === 'approval-resolved') {
+        return {
+          pendingAgentApproval: null
+        }
+      }
+      if (payload.kind === 'escalation-suggested' && payload.escalation) {
+        return {
+          pendingCloudEscalation: payload.escalation
+        }
+      }
+      return st
+    })
+  },
+
+  async executeAgentTurn(input) {
+    const agentId = get().selectedAgentId
+    if (!agentId || get().activeAgentStream) return null
+
+    let run = get().activeAgentRun
+    if (!run || run.agentId !== agentId) {
+      run = await get().startAgentRun(agentId)
+    }
+    if (!run) return null
+
+    const runRequestId = `agrun_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    set({
+      activeAgentStream: {
+        runRequestId,
+        runId: run.id,
+        prompt: input.prompt,
+        text: '',
+        traces: [],
+        capturedFrame: null
+      },
+      pendingAgentApproval: null,
+      pendingCloudEscalation: null
+    })
+
+    try {
+      const updatedRun = await ipcInvoke('agents:execute', {
+        runRequestId,
+        agentId,
+        runId: run.id,
+        prompt: input.prompt,
+        includeScreenFrame: input.includeScreenFrame,
+        screenSourceId: input.screenSourceId,
+        overrideConfigId: input.overrideConfigId,
+        overrideModelId: input.overrideModelId,
+        escalationContext: input.escalationContext
+      })
+      const agentRuns = await ipcInvoke('agents:runs:list', { agentId })
+      set({
+        activeAgentRun: updatedRun,
+        agentRuns,
+        activeAgentStream: null,
+        pendingAgentApproval: null
+      })
+      void get().reloadActivity()
+      const lastAssistant = [...updatedRun.turns]
+        .reverse()
+        .find((t) => t.role === 'assistant' && t.status === 'complete')
+      return lastAssistant?.content ?? null
+    } catch (e) {
+      get().pushToast('error', (e as Error).message)
+      const refreshed = await ipcInvoke('agents:runs:get', { id: run.id }).catch(() => null)
+      set({
+        activeAgentRun: refreshed ?? get().activeAgentRun,
+        activeAgentStream: null,
+        pendingAgentApproval: null
+      })
+      return null
+    }
+  },
+
+  async cancelAgentTurn() {
+    const cur = get().activeAgentStream
+    if (!cur) return
+    await ipcInvoke('agents:cancel', { runRequestId: cur.runRequestId })
+  },
+
+  async resolveAgentApproval(decision) {
+    const appr = get().pendingAgentApproval
+    if (!appr) return
+    set({ pendingAgentApproval: null })
+    await ipcInvoke('agents:resolveApproval', {
+      approvalId: appr.approvalId,
+      decision
+    })
   }
 }))

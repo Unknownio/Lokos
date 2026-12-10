@@ -18,6 +18,7 @@ import type {
 import { tx, type Db } from '../db/database'
 import type { HttpClient } from '../net/http'
 import { ProviderError, toProviderError } from '../providers/errors'
+import { isUsableActiveGeminiModel } from '../providers/gemini-anthropic'
 import { getAdapter } from '../providers/registry'
 import type { ProviderContext, ProviderRuntimeConfig } from '../providers/types'
 import type { CredentialStore } from '../security/credentials'
@@ -149,6 +150,34 @@ export class ProviderService {
     this.credentials.set(id, apiKey)
   }
 
+  async createAsync(input: ProviderConfigInput): Promise<ProviderConfigDTO> {
+    const created = this.create({ ...input, apiKey: undefined })
+    if (input.apiKey !== undefined) {
+      if (input.apiKey === null || input.apiKey.trim() === '') {
+        this.credentials.remove(created.id)
+      } else if (PROVIDER_CATALOG[input.kind].apiKey !== 'none') {
+        await this.credentials.setAsync(created.id, input.apiKey)
+      }
+    }
+    return this.get(created.id)
+  }
+
+  async updateAsync(id: string, input: ProviderConfigInput): Promise<ProviderConfigDTO> {
+    const keyChanged = input.apiKey !== undefined
+    this.update(id, { ...input, apiKey: undefined })
+    if (keyChanged) {
+      if (input.apiKey === null || input.apiKey?.trim() === '') {
+        this.credentials.remove(id)
+      } else if (input.apiKey && PROVIDER_CATALOG[input.kind].apiKey !== 'none') {
+        await this.credentials.setAsync(id, input.apiKey)
+      }
+      this.db
+        .prepare(`UPDATE provider_configs SET status = 'unknown', status_message = NULL WHERE id = ?`)
+        .run(id)
+    }
+    return this.get(id)
+  }
+
   create(input: ProviderConfigInput): ProviderConfigDTO {
     const n = this.normalize(input)
     const id = randomUUID()
@@ -172,6 +201,27 @@ export class ProviderService {
     const existing = this.row(id)
     if (existing.kind !== input.kind) throw new ProviderError('config', 'The provider type of an existing configuration cannot be changed.')
     const n = this.normalize(input)
+    let nextDefaultModel = n.defaultModel
+    if (existing.kind === 'openrouter' && n.params.freeModelsOnly === true) {
+      const cached = this.cachedModels(id).filter(
+        (m) =>
+          m.type !== 'embedding' &&
+          m.type !== 'image' &&
+          (m.details.free === true ||
+            (m.pricing !== null && m.pricing.inputPerMTok === 0 && m.pricing.outputPerMTok === 0) ||
+            m.modelId.toLowerCase().endsWith(':free') ||
+            m.modelId.toLowerCase() === 'openrouter/free')
+      )
+      const isCurrentFree =
+        nextDefaultModel !== null &&
+        (cached.some((m) => m.modelId === nextDefaultModel) ||
+          nextDefaultModel.toLowerCase().endsWith(':free') ||
+          nextDefaultModel.toLowerCase() === 'openrouter/free')
+      if (!isCurrentFree && cached.length > 0 && (!nextDefaultModel || nextDefaultModel === existing.default_model)) {
+        const pick = cached.find((m) => m.modelId.toLowerCase() === 'openrouter/free') ?? cached[0]!
+        nextDefaultModel = pick.modelId
+      }
+    }
     const urlChanged = existing.base_url !== n.baseUrl
     tx(this.db, () => {
       this.db
@@ -182,7 +232,7 @@ export class ProviderService {
              status_message = CASE WHEN ? THEN NULL ELSE status_message END
            WHERE id = ?`
         )
-        .run(n.name, n.baseUrl, input.enabled ? 1 : 0, input.timeoutMs, n.defaultModel, JSON.stringify(n.params), Date.now(),
+        .run(n.name, n.baseUrl, input.enabled ? 1 : 0, input.timeoutMs, nextDefaultModel, JSON.stringify(n.params), Date.now(),
           urlChanged ? 1 : 0, literalLocality(n.baseUrl), urlChanged || input.apiKey !== undefined ? 1 : 0, urlChanged || input.apiKey !== undefined ? 1 : 0, id)
       if (urlChanged) this.db.prepare('DELETE FROM provider_models WHERE config_id = ?').run(id)
       this.applyKey(id, input.kind, input.apiKey)
@@ -258,9 +308,15 @@ export class ProviderService {
   }
 
   cachedModels(id: string): ModelInfo[] {
-    this.row(id)
+    const r = this.row(id)
     const rows = this.db.prepare('SELECT data FROM provider_models WHERE config_id = ? ORDER BY model_id').all(id) as { data: string }[]
-    return rows.map((r) => JSON.parse(r.data) as ModelInfo)
+    const parsed = rows.map((row) => JSON.parse(row.data) as ModelInfo)
+    if (r.kind === 'gemini') {
+      return parsed.filter((m) =>
+        isUsableActiveGeminiModel(m.modelId, { description: m.description })
+      )
+    }
+    return parsed
   }
 
   async refreshModels(id: string): Promise<ModelInfo[]> {
@@ -272,6 +328,28 @@ export class ProviderService {
         this.db.prepare('DELETE FROM provider_models WHERE config_id = ?').run(id)
         const ins = this.db.prepare('INSERT INTO provider_models (config_id, model_id, data, fetched_at) VALUES (?, ?, ?, ?)')
         for (const m of models) ins.run(id, m.modelId, JSON.stringify(m), m.fetchedAt)
+
+        // When OpenRouter has freeModelsOnly enabled and no defaultModel (or a paid defaultModel), pick a free model by default
+        if (r.kind === 'openrouter' && ctx.config.params.freeModelsOnly === true) {
+          const freeChatModels = models.filter(
+            (m) =>
+              m.type !== 'embedding' &&
+              m.type !== 'image' &&
+              (m.details.free === true ||
+                (m.pricing !== null && m.pricing.inputPerMTok === 0 && m.pricing.outputPerMTok === 0) ||
+                m.modelId.toLowerCase().endsWith(':free'))
+          )
+          const currentIsFree =
+            r.default_model !== null && freeChatModels.some((m) => m.modelId === r.default_model)
+          if (!currentIsFree && freeChatModels.length > 0) {
+            const preferredFree =
+              freeChatModels.find((m) => m.modelId.toLowerCase() === 'openrouter/free') ??
+              freeChatModels[0]!
+            this.db
+              .prepare('UPDATE provider_configs SET default_model = ?, updated_at = ? WHERE id = ?')
+              .run(preferredFree.modelId, Date.now(), id)
+          }
+        }
       })
       this.activity.record('models.refresh', id, true, `${r.name}: ${models.length} model(s) discovered`)
       return models

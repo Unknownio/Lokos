@@ -25,6 +25,61 @@ interface GeminiModel {
   version?: string
 }
 
+/**
+ * Filters out retired, deprecated, shut-down, or incompatible Gemini API endpoints
+ * (e.g. PaLM/Bison/Gecko/AQA, Gemini 1.0/1.5/2.0/2.5, retired 3.0/3.6/3.7, gemini-4-argon,
+ * LearnLM 1.5/2.0, WebSocket-only -live models, and audio-only -tts/-transcribe endpoints).
+ */
+export function isUsableActiveGeminiModel(
+  rawId: string,
+  opts?: { description?: string | null; methods?: string[] }
+): boolean {
+  const id = rawId.replace(/^models\//, '').trim().toLowerCase()
+  if (!id) return false
+
+  // 1. If Google's API description explicitly flags the model as deprecated / discontinued / shut down
+  if (
+    opts?.description &&
+    /\b(deprecated|discontinued|shut\s*down|retired|no longer available|will be removed)\b/i.test(
+      opts.description
+    )
+  ) {
+    return false
+  }
+
+  // 2. Legacy PaLM 2, Bison, Gecko, AQA, and retired text-embedding-004
+  if (
+    /^(chat-bison|text-bison|codechat-bison|code-bison|code-gecko|embedding-gecko|embedding-001|text-embedding-004|aqa)($|-)/i.test(
+      id
+    )
+  ) {
+    return false
+  }
+
+  // 3. Retired & deprecated Gemini generations (1.0, 1.5, 2.0, 2.5, 3.0, 3.6, 3.7, 4-argon, LearnLM 1.5/2.0)
+  if (/^gemini-(pro|pro-vision|ultra)($|-)/i.test(id)) return false
+  if (/^gemini-(1\.0|1\.5|2\.0|2\.5)($|-)/i.test(id)) return false
+  if (/^gemini-(3\.0|3\.6|3\.7)($|-)/i.test(id)) return false
+  if (/^gemini-4-argon($|-)/i.test(id)) return false
+  if (/^learnlm-(1\.5|2\.0)($|-)/i.test(id)) return false
+
+  // 4. Non-REST-chat specialized endpoints (WebSocket-only Live API, TTS-only, Transcribe-only, Veo video, Lyria audio, Imagen)
+  if (/(-live($|-)|-native-audio|-tts($|-)|-transcribe($|-)|-image-generation)/i.test(id)) {
+    return false
+  }
+  if (/^(veo-|lyria-|imagen-)/i.test(id)) return false
+
+  // 5. When supportedGenerationMethods are provided, require standard REST generateContent or embedContent
+  if (opts?.methods && opts.methods.length > 0) {
+    const canChat = opts.methods.includes('generateContent')
+    const canEmbed =
+      opts.methods.includes('embedContent') || opts.methods.includes('batchEmbedContents')
+    if (!canChat && !canEmbed) return false
+  }
+
+  return true
+}
+
 interface GeminiChunk {
   candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }[]
   usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number }
@@ -80,7 +135,15 @@ export class GeminiAdapter implements ProviderAdapter {
       pageToken = body.nextPageToken
       if (!pageToken) break
     }
-    return all.map((m) => this.map(ctx, m)).sort((a, b) => a.modelId.localeCompare(b.modelId))
+    return all
+      .filter((m) =>
+        isUsableActiveGeminiModel(m.name, {
+          description: m.description,
+          methods: m.supportedGenerationMethods
+        })
+      )
+      .map((m) => this.map(ctx, m))
+      .sort((a, b) => a.modelId.localeCompare(b.modelId))
   }
 
   private map(ctx: ProviderContext, m: GeminiModel): ModelInfo {
@@ -88,23 +151,29 @@ export class GeminiAdapter implements ProviderAdapter {
     const methods = m.supportedGenerationMethods ?? []
     const chat = methods.includes('generateContent')
     const embed = methods.includes('embedContent') || methods.includes('batchEmbedContents')
-    const image = methods.includes('predict') && /imagen/i.test(id)
+    const isMultimodalGemini = chat && /^gemini-/i.test(id)
+    const isFreeTier = ctx.config.params.freeTier === true
     return baseModel(ctx, id, {
       displayName: m.displayName ?? id,
       description: m.description ?? null,
-      type: chat ? 'chat' : embed ? 'embedding' : image ? 'image' : 'other',
+      type: chat ? 'chat' : embed ? 'embedding' : 'other',
       contextWindow: num(m.inputTokenLimit),
       maxOutputTokens: num(m.outputTokenLimit),
       capabilities: {
-        // streamGenerateContent is available for every model supporting generateContent.
+        // streamGenerateContent is available for every active model supporting generateContent.
         streaming: chat ? true : null,
-        tools: null,
-        vision: null,
+        tools: isMultimodalGemini ? true : null,
+        vision: isMultimodalGemini ? true : null,
         embedding: embed,
         reasoning: typeof m.thinking === 'boolean' ? m.thinking : null
       },
+      inputModalities: isMultimodalGemini ? ['text', 'image', 'audio'] : chat ? ['text'] : [],
       outputModalities: chat ? ['text'] : embed ? ['embedding'] : [],
-      details: { methods: methods.join(', ') || null, version: m.version ?? null }
+      details: {
+        methods: methods.join(', ') || null,
+        version: m.version ?? null,
+        free: isFreeTier ? true : null
+      }
     })
   }
 

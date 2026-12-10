@@ -89,8 +89,22 @@ describe('ProviderService & all 7 ProviderAdapters end-to-end', () => {
           JSON.stringify({
             models: [
               {
-                name: 'models/gemini-2.5-flash',
-                displayName: 'Gemini 2.5 Flash',
+                name: 'models/gemini-1.5-flash',
+                displayName: 'Gemini 1.5 Flash (Retired)',
+                inputTokenLimit: 1048576,
+                outputTokenLimit: 8192,
+                supportedGenerationMethods: ['generateContent']
+              },
+              {
+                name: 'models/gemini-2.0-flash',
+                displayName: 'Gemini 2.0 Flash (Retired)',
+                inputTokenLimit: 1048576,
+                outputTokenLimit: 8192,
+                supportedGenerationMethods: ['generateContent']
+              },
+              {
+                name: 'models/gemini-3.8-flash',
+                displayName: 'Gemini 3.8 Flash',
                 inputTokenLimit: 1048576,
                 outputTokenLimit: 65536,
                 supportedGenerationMethods: ['generateContent']
@@ -273,9 +287,10 @@ describe('ProviderService & all 7 ProviderAdapters end-to-end', () => {
     })
     expect((await svc.test(gemini.id)).ok).toBe(true)
     const geminiModels = await svc.refreshModels(gemini.id)
-    expect(geminiModels[0]?.modelId).toBe('gemini-2.5-flash')
+    expect(geminiModels).toHaveLength(1)
+    expect(geminiModels[0]?.modelId).toBe('gemini-3.8-flash')
     expect(geminiModels[0]?.contextWindow).toBe(1048576)
-    const geminiChat = await svc.chatTest('req-gem-1', gemini.id, 'gemini-2.5-flash', 'hi', undefined, {}, () => undefined)
+    const geminiChat = await svc.chatTest('req-gem-1', gemini.id, 'gemini-3.8-flash', 'hi', undefined, {}, () => undefined)
     expect(geminiChat.text).toBe('Gemini stream')
     expect(geminiChat.usage.outputTokens).toBe(4)
 

@@ -77,4 +77,43 @@ describe('Secret redaction & OS CredentialStore', () => {
     expect(() => insecureStore.set('cfg-2', 'sk-secret-key-value-12345')).toThrow(CredentialError)
     db.close()
   })
+
+  it('uses non-deprecated async safeStorage methods and caches decrypted secrets without sync decrypt', async () => {
+    const db = openDatabase(':memory:')
+    const now = Date.now()
+    db.prepare(
+      `INSERT INTO provider_configs (id, kind, name, base_url, enabled, timeout_ms, params, created_at, updated_at)
+       VALUES ('cfg-async', 'openai', 'OpenAI', 'https://api.openai.com/v1', 1, 60000, '{}', ?, ?)`
+    ).run(now, now)
+
+    let syncDecryptCalls = 0
+    const asyncCipher: SecretCipher = {
+      isAvailable: () => true,
+      isAvailableAsync: async () => true,
+      backend: () => 'windows-dpapi',
+      encrypt: () => {
+        throw new Error('sync encrypt should not be called when encryptAsync is used')
+      },
+      encryptAsync: async (plain) => Buffer.from(`enc:${plain}`, 'utf8'),
+      decrypt: () => {
+        syncDecryptCalls++
+        throw new Error('sync decrypt should not be called')
+      },
+      decryptAsync: async (buf) => ({
+        result: buf.toString('utf8').replace(/^enc:/, ''),
+        shouldReEncrypt: false
+      })
+    }
+
+    const store1 = new CredentialStore(db, asyncCipher)
+    await store1.setAsync('cfg-async', 'sk-async-secret-9876543210')
+    expect(store1.get('cfg-async')).toBe('sk-async-secret-9876543210')
+
+    // Simulate cold app restart priming from SQLite via decryptAsync
+    const store2 = new CredentialStore(db, asyncCipher)
+    await store2.primeRedactionAsync()
+    expect(store2.get('cfg-async')).toBe('sk-async-secret-9876543210')
+    expect(syncDecryptCalls).toBe(0)
+    db.close()
+  })
 })

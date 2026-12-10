@@ -10,9 +10,13 @@ import type {
 } from '@shared/types'
 import clsx from 'clsx'
 import {
+  Check,
+  ChevronDown,
   Cloud,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   HardDrive,
   KeyRound,
   MessageSquarePlus,
@@ -20,13 +24,14 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings2,
   Square,
   Star,
   Trash2
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Modal } from '../components/Overlays'
 import {
   Badge,
@@ -34,6 +39,7 @@ import {
   IconButton,
   Input,
   ProviderGlyph,
+  Select,
   StatusDot,
   Switch,
   formatRelativeTime
@@ -78,6 +84,7 @@ export function ModelsView() {
   const testProvider = useAppStore((s) => s.testProvider)
   const loadModels = useAppStore((s) => s.loadModels)
   const setModelPreference = useAppStore((s) => s.setModelPreference)
+  const setBulkModelsHidden = useAppStore((s) => s.setBulkModelsHidden)
   const setChatTarget = useAppStore((s) => s.setChatTarget)
   const beginBlankChat = useAppStore((s) => s.beginBlankChat)
   const pushToast = useAppStore((s) => s.pushToast)
@@ -90,17 +97,58 @@ export function ModelsView() {
     | { mode: 'ollama-pull'; provider: ProviderConfigDTO }
   >(null)
 
-  // Model table filters
+  // Model table filters & visibility controls
   const [query, setQuery] = useState('')
   const [providerFilter, setProviderFilter] = useState<string>('all')
   const [localityFilter, setLocalityFilter] = useState<'all' | 'local' | 'cloud'>('all')
   const [capFilter, setCapFilter] = useState<
     'all' | 'favorites' | 'tools' | 'vision' | 'embedding'
   >('all')
+  const [visibilityFilter, setVisibilityFilter] = useState<
+    'visible' | 'free' | 'hidden' | 'all'
+  >('visible')
+  const [hideBoxOpen, setHideBoxOpen] = useState(false)
+  const [hideBoxQuery, setHideBoxQuery] = useState('')
+  const hideBoxRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!hideBoxOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (hideBoxRef.current && !hideBoxRef.current.contains(e.target as Node)) {
+        setHideBoxOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setHideBoxOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [hideBoxOpen])
+
+  const counts = useMemo(() => {
+    let visible = 0
+    let hidden = 0
+    let free = 0
+    let favorites = 0
+    for (const m of registryModels) {
+      if (m.hidden) hidden++
+      else visible++
+      if (!m.hidden && m.isFree) free++
+      if (m.favorite) favorites++
+    }
+    return { visible, hidden, free, favorites }
+  }, [registryModels])
 
   const filteredModels = useMemo(() => {
     const q = query.trim().toLowerCase()
     return registryModels.filter((m) => {
+      if (visibilityFilter === 'visible' && m.hidden) return false
+      if (visibilityFilter === 'free' && (m.hidden || !m.isFree)) return false
+      if (visibilityFilter === 'hidden' && !m.hidden) return false
       if (providerFilter !== 'all' && m.configId !== providerFilter) return false
       if (localityFilter !== 'all' && m.locality !== localityFilter) return false
       if (capFilter === 'favorites' && !m.favorite) return false
@@ -120,7 +168,48 @@ export function ModelsView() {
         m.providerName.toLowerCase().includes(q)
       )
     })
-  }, [registryModels, query, providerFilter, localityFilter, capFilter])
+  }, [registryModels, query, providerFilter, localityFilter, capFilter, visibilityFilter])
+
+  const hideBoxModels = useMemo(() => {
+    const q = hideBoxQuery.trim().toLowerCase()
+    const base =
+      providerFilter === 'all'
+        ? registryModels
+        : registryModels.filter((m) => m.configId === providerFilter)
+    if (!q) return base.slice(0, 180)
+    return base
+      .filter(
+        (m) =>
+          m.modelId.toLowerCase().includes(q) ||
+          m.displayName.toLowerCase().includes(q) ||
+          m.providerName.toLowerCase().includes(q)
+      )
+      .slice(0, 180)
+  }, [registryModels, providerFilter, hideBoxQuery])
+
+  const toggleOpenRouterFree = async (p: ProviderConfigDTO, next: boolean) => {
+    await updateProvider(p.id, {
+      kind: p.kind,
+      name: p.name,
+      baseUrl: p.baseUrl,
+      enabled: p.enabled,
+      timeoutMs: p.timeoutMs,
+      defaultModel: p.defaultModel,
+      params: { ...p.params, freeModelsOnly: next }
+    })
+  }
+
+  const toggleGeminiFreeTier = async (p: ProviderConfigDTO, next: boolean) => {
+    await updateProvider(p.id, {
+      kind: p.kind,
+      name: p.name,
+      baseUrl: p.baseUrl,
+      enabled: p.enabled,
+      timeoutMs: p.timeoutMs,
+      defaultModel: p.defaultModel,
+      params: { ...p.params, freeTier: next }
+    })
+  }
 
   const refreshAll = async () => {
     await Promise.allSettled(
@@ -205,7 +294,10 @@ export function ModelsView() {
         ) : (
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {providers.map((p) => {
-              const count = registryModels.filter((m) => m.configId === p.id).length
+              const pModels = registryModels.filter((m) => m.configId === p.id)
+              const count = pModels.length
+              const visibleCount = pModels.filter((m) => !m.hidden).length
+              const freeCount = pModels.filter((m) => m.isFree).length
               const testing = Boolean(testingIds[p.id])
               const refreshing = Boolean(refreshingIds[p.id])
               const selectedFilter = providerFilter === p.id
@@ -266,11 +358,48 @@ export function ModelsView() {
                         {p.statusMessage}
                       </p>
                     )}
+
+                    {p.kind === 'openrouter' && (
+                      <div className="mt-2.5 flex items-center justify-between gap-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-2.5 py-1.5 text-[11px]">
+                        <div className="min-w-0">
+                          <span className="font-medium text-[var(--fg-secondary)]">
+                            Free models by default
+                          </span>
+                          {count > 0 && (
+                            <span className="ml-1.5 font-mono text-[10px] text-[var(--ok)]">
+                              ({freeCount} free)
+                            </span>
+                          )}
+                        </div>
+                        <Switch
+                          checked={p.params.freeModelsOnly === true}
+                          label="Select free OpenRouter models by default"
+                          onChange={(next) => void toggleOpenRouterFree(p, next)}
+                        />
+                      </div>
+                    )}
+
+                    {p.kind === 'gemini' && (
+                      <div className="mt-2.5 flex items-center justify-between gap-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-2.5 py-1.5 text-[11px]">
+                        <div className="min-w-0">
+                          <span className="font-medium text-[var(--fg-secondary)]">
+                            AI Studio Free Tier ($0)
+                          </span>
+                        </div>
+                        <Switch
+                          checked={p.params.freeTier === true}
+                          label="Treat this Gemini key as Google AI Studio $0 Free Tier"
+                          onChange={(next) => void toggleGeminiFreeTier(p, next)}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div className="mt-3 flex items-center justify-between border-t border-[var(--border-hairline)] pt-2 text-[11px]">
                     <span className="font-mono text-[var(--fg-muted)] tabular-nums">
-                      {count} model{count === 1 ? '' : 's'}
+                      {visibleCount < count
+                        ? `${visibleCount}/${count} visible`
+                        : `${count} model${count === 1 ? '' : 's'}`}
                       {!p.enabled ? ' · off' : ''}
                     </span>
 
@@ -378,6 +507,251 @@ export function ModelsView() {
                 </button>
               ))}
             </div>
+
+            {/* Visibility Filter Dropdown */}
+            <Select
+              aria-label="Filter by model visibility"
+              value={visibilityFilter}
+              onChange={(e) =>
+                setVisibilityFilter(
+                  e.target.value as 'visible' | 'free' | 'hidden' | 'all'
+                )
+              }
+              className="h-7.5 w-auto min-w-40 text-[11.5px]"
+            >
+              <option value="visible">Visible models ({counts.visible})</option>
+              <option value="free">Free &amp; Local ($0) ({counts.free})</option>
+              <option value="hidden">Hidden models ({counts.hidden})</option>
+              <option value="all">All models ({registryModels.length})</option>
+            </Select>
+
+            {/* Hide Other Models Dropdown Box */}
+            {registryModels.length > 0 && (
+              <div ref={hideBoxRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setHideBoxOpen((v) => !v)}
+                  aria-expanded={hideBoxOpen}
+                  className={clsx(
+                    'inline-flex h-7.5 items-center gap-1.5 rounded-[7px] border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer',
+                    hideBoxOpen || counts.hidden > 0
+                      ? 'border-[var(--accent)]/45 bg-[var(--bg-elevated)] text-[var(--fg-primary)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]'
+                  )}
+                >
+                  <EyeOff className="h-3.25 w-3.25 text-[var(--accent)]" />
+                  <span>Hide Models</span>
+                  {counts.hidden > 0 && (
+                    <span className="rounded-[4px] bg-[var(--accent-soft)] px-1.25 py-0.25 font-mono text-[10px] text-[var(--accent)]">
+                      {counts.hidden}
+                    </span>
+                  )}
+                  <ChevronDown className="h-3.25 w-3.25 text-[var(--fg-muted)]" />
+                </button>
+
+                {hideBoxOpen && (
+                  <div className="animate-popover absolute right-0 top-full z-40 mt-1.5 flex w-92 flex-col overflow-hidden rounded-[9px] border border-[var(--border-strong)] bg-[var(--bg-popover)] shadow-[var(--shadow-popover)]">
+                    <div className="border-b border-[var(--border-hairline)] px-3 py-2">
+                      <div className="text-[12px] font-semibold text-[var(--fg-primary)]">
+                        Hide &amp; Filter Active Models
+                      </div>
+                      <p className="text-[10.5px] text-[var(--fg-muted)]">
+                        Hidden models are removed from AI Chat, Model Arena, and Auto Router.
+                      </p>
+                    </div>
+
+                    {/* Quick Bulk Actions */}
+                    <div className="space-y-1 border-b border-[var(--border-hairline)] p-2 text-[11.5px]">
+                      <button
+                        type="button"
+                        disabled={counts.favorites === 0}
+                        onClick={() => {
+                          const others = registryModels
+                            .filter((m) => !m.favorite && !m.hidden)
+                            .map((m) => ({ configId: m.configId, modelId: m.modelId }))
+                          void setBulkModelsHidden(
+                            others,
+                            true,
+                            `Hid ${others.length} non-favorite model(s)`
+                          )
+                        }}
+                        className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
+                      >
+                        <span>Hide all except Favorites</span>
+                        <span className="font-mono text-[10.5px] text-[var(--fg-muted)]">
+                          keep {counts.favorites}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const paid = registryModels
+                            .filter((m) => !m.isFree && !m.favorite && !m.hidden)
+                            .map((m) => ({ configId: m.configId, modelId: m.modelId }))
+                          void setBulkModelsHidden(
+                            paid,
+                            true,
+                            `Hid ${paid.length} paid cloud model(s)`
+                          )
+                        }}
+                        className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      >
+                        <span>Hide paid cloud models (keep Local &amp; $0 Free)</span>
+                        <span className="font-mono text-[10.5px] text-[var(--ok)]">$0 only</span>
+                      </button>
+
+                      {filteredModels.length > 0 &&
+                        filteredModels.length < registryModels.length && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const keepKeys = new Set(
+                                filteredModels.map((m) => `${m.configId}::${m.modelId}`)
+                              )
+                              const others = registryModels
+                                .filter((m) => !keepKeys.has(`${m.configId}::${m.modelId}`))
+                                .map((m) => ({ configId: m.configId, modelId: m.modelId }))
+                              void setBulkModelsHidden(
+                                others,
+                                true,
+                                `Kept ${filteredModels.length} filtered model(s) and hid ${others.length} others`
+                              )
+                            }}
+                            className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                          >
+                            <span>Hide other models (keep current list)</span>
+                            <span className="font-mono text-[10.5px] text-[var(--accent)]">
+                              keep {filteredModels.length}
+                            </span>
+                          </button>
+                        )}
+
+                      {filteredModels.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const items = filteredModels.map((m) => ({
+                              configId: m.configId,
+                              modelId: m.modelId
+                            }))
+                            void setBulkModelsHidden(
+                              items,
+                              true,
+                              `Hid ${items.length} listed model(s)`
+                            )
+                          }}
+                          className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
+                        >
+                          <span>Hide currently listed models</span>
+                          <span className="font-mono text-[10.5px] text-[var(--fg-muted)]">
+                            {filteredModels.length}
+                          </span>
+                        </button>
+                      )}
+
+                      {counts.hidden > 0 && (
+                        <div className="flex gap-1 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const all = registryModels.map((m) => ({
+                                configId: m.configId,
+                                modelId: m.modelId
+                              }))
+                              void setBulkModelsHidden(all, null, 'Reset visibility overrides')
+                            }}
+                            className="flex flex-1 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Reset to defaults
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const hiddenItems = registryModels
+                                .filter((m) => m.hidden)
+                                .map((m) => ({ configId: m.configId, modelId: m.modelId }))
+                              void setBulkModelsHidden(
+                                hiddenItems,
+                                false,
+                                `Unhid ${hiddenItems.length} model(s)`
+                              )
+                            }}
+                            className="flex flex-1 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--fg-primary)] hover:border-[var(--border-strong)] cursor-pointer"
+                          >
+                            <Eye className="h-3 w-3 text-[var(--ok)]" />
+                            Unhide all ({counts.hidden})
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Searchable Checklist Box to toggle individual models */}
+                    <div className="border-b border-[var(--border-hairline)] p-2">
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute top-1.75 left-2.5 h-3.25 w-3.25 text-[var(--fg-muted)]" />
+                        <input
+                          value={hideBoxQuery}
+                          onChange={(e) => setHideBoxQuery(e.target.value)}
+                          placeholder="Toggle specific models on / off…"
+                          className="h-7 w-full rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-input)] pr-2.5 pl-7.5 text-[11.5px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:border-[var(--border-focus)] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="max-h-56 overflow-y-auto p-1.5">
+                      {hideBoxModels.map((m) => {
+                        const visible = !m.hidden
+                        return (
+                          <button
+                            key={`${m.configId}::${m.modelId}`}
+                            type="button"
+                            onClick={() =>
+                              void setModelPreference(m.configId, m.modelId, {
+                                hidden: visible
+                              })
+                            }
+                            className="flex w-full items-center justify-between gap-2 rounded-[5px] px-2 py-1.25 text-left text-[11.5px] hover:bg-[var(--bg-hover)] cursor-pointer"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className={clsx(
+                                  'flex h-3.75 w-3.75 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+                                  visible
+                                    ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                                    : 'border-[var(--border-strong)] bg-[var(--bg-input)]'
+                                )}
+                              >
+                                {visible && <Check className="h-2.5 w-2.5" />}
+                              </span>
+                              <span
+                                className={clsx(
+                                  'truncate font-mono text-[11px]',
+                                  visible
+                                    ? 'text-[var(--fg-primary)]'
+                                    : 'text-[var(--fg-muted)] line-through'
+                                )}
+                              >
+                                {m.modelId}
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {m.locality === 'cloud' && m.isFree && (
+                                <Badge tone="ok">Free</Badge>
+                              )}
+                              <span className="max-w-22 truncate text-[10px] text-[var(--fg-muted)]">
+                                {m.providerName}
+                              </span>
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -451,10 +825,19 @@ export function ModelsView() {
 
                           <td className="px-3 py-2">
                             <div className="flex items-center gap-1.5">
-                              <span className="font-mono text-[12px] font-medium text-[var(--fg-primary)]">
+                              <span
+                                className={clsx(
+                                  'font-mono text-[12px] font-medium',
+                                  m.hidden
+                                    ? 'text-[var(--fg-muted)] line-through'
+                                    : 'text-[var(--fg-primary)]'
+                                )}
+                              >
                                 {m.modelId}
                               </span>
                               {isDefault && <Badge tone="accent">Default</Badge>}
+                              {m.locality === 'cloud' && m.isFree && <Badge tone="ok">Free</Badge>}
+                              {m.hidden && <Badge tone="warn">Hidden</Badge>}
                             </div>
                           </td>
 
@@ -496,9 +879,11 @@ export function ModelsView() {
                           <td className="px-3 py-2 text-right font-mono text-[11.5px] text-[var(--fg-secondary)] tabular-nums">
                             {m.locality === 'local'
                               ? 'Local'
-                              : m.pricing
-                                ? `$${m.pricing.inputPerMTok ?? '?'} / $${m.pricing.outputPerMTok ?? '?'}`
-                                : '—'}
+                              : m.isFree
+                                ? '$0 Free'
+                                : m.pricing
+                                  ? `$${m.pricing.inputPerMTok ?? '?'} / $${m.pricing.outputPerMTok ?? '?'}`
+                                  : '—'}
                           </td>
 
                           <td
@@ -506,6 +891,21 @@ export function ModelsView() {
                             onClick={(e) => e.stopPropagation()}
                           >
                             <div className="inline-flex items-center gap-1">
+                              <IconButton
+                                size="sm"
+                                title={m.hidden ? 'Unhide model' : 'Hide model'}
+                                onClick={() =>
+                                  void setModelPreference(m.configId, m.modelId, {
+                                    hidden: !m.hidden
+                                  })
+                                }
+                              >
+                                {m.hidden ? (
+                                  <Eye className="h-3.25 w-3.25 text-[var(--accent)]" />
+                                ) : (
+                                  <EyeOff className="h-3.25 w-3.25" />
+                                )}
+                              </IconButton>
                               <IconButton
                                 size="sm"
                                 title="Inspect in right panel"
@@ -537,8 +937,8 @@ export function ModelsView() {
               </div>
               <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)]/45 px-3.5 py-1.75 text-[11px] text-[var(--fg-muted)]">
                 <span>
-                  Showing {Math.min(filteredModels.length, 400)} of {filteredModels.length} models (
-                  {registryModels.length} indexed)
+                  Showing {Math.min(filteredModels.length, 400)} of {filteredModels.length} matching (
+                  {counts.visible} visible · {counts.hidden} hidden)
                 </span>
                 <span>Click any row + ^I to configure capability overrides</span>
               </div>
@@ -556,6 +956,11 @@ export function ModelsView() {
           initialKind={modalState.mode === 'create' ? modalState.initialKind : undefined}
           provider={modalState.mode === 'edit' ? modalState.provider : undefined}
           existingProviders={providers}
+          providerModels={
+            modalState.mode === 'edit'
+              ? registryModels.filter((m) => m.configId === modalState.provider.id)
+              : []
+          }
           onClose={() => setModalState(null)}
           onCreate={async (input) => {
             const created = await createProvider(input)
@@ -597,6 +1002,7 @@ function ProviderConfigModal({
   initialKind = 'ollama',
   provider,
   existingProviders,
+  providerModels,
   onClose,
   onCreate,
   onUpdate,
@@ -607,6 +1013,7 @@ function ProviderConfigModal({
   initialKind?: ProviderKind
   provider?: ProviderConfigDTO
   existingProviders: ProviderConfigDTO[]
+  providerModels: RegistryModelDTO[]
   onClose: () => void
   onCreate: (input: ProviderConfigInput) => Promise<void>
   onUpdate: (id: string, input: ProviderConfigInput) => Promise<void>
@@ -907,6 +1314,54 @@ function ProviderConfigModal({
                 <p className="mt-1 text-[11px] text-[var(--fg-muted)]">{catalog.apiKeyHelp}</p>
               </div>
             )}
+
+            {kind === 'gemini' && (
+              <div className="flex items-start justify-between gap-3 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 p-3">
+                <div className="space-y-0.5">
+                  <div className="text-[12px] font-medium text-[var(--fg-primary)]">
+                    Google AI Studio Free Tier key ($0)
+                  </div>
+                  <p className="text-[11px] text-[var(--fg-muted)]">
+                    Enable if your Gemini API key uses Google AI Studio’s $0 free tier (no Cloud Billing attached). Gemini will then be included in Free ($0) filters and Free-only Auto Routing. Deprecated Gemini generations are hidden automatically.
+                  </p>
+                </div>
+                <Switch
+                  checked={draft.params.freeTier === true}
+                  label="Google AI Studio Free Tier ($0)"
+                  onChange={(v) =>
+                    setDraft((d) => ({
+                      ...d,
+                      params: { ...d.params, freeTier: v }
+                    }))
+                  }
+                />
+              </div>
+            )}
+
+            {kind === 'openrouter' && (
+              <div className="flex items-start justify-between gap-3 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 p-3">
+                <div className="space-y-0.5">
+                  <div className="text-[12px] font-medium text-[var(--fg-primary)]">
+                    Select free models by default ($0 / :free)
+                  </div>
+                  <p className="text-[11px] text-[var(--fg-muted)]">
+                    Automatically show and select free OpenRouter models by default while hiding paid OpenRouter models unless starred or manually unhidden.
+                  </p>
+                </div>
+                <Switch
+                  checked={draft.params.freeModelsOnly === true}
+                  label="Select free OpenRouter models by default"
+                  onChange={(v) =>
+                    setDraft((d) => ({
+                      ...d,
+                      defaultModel:
+                        v && !d.defaultModel ? 'openrouter/free' : d.defaultModel,
+                      params: { ...d.params, freeModelsOnly: v }
+                    }))
+                  }
+                />
+              </div>
+            )}
           </div>
         )}
 
@@ -940,9 +1395,33 @@ function ProviderConfigModal({
                 onChange={(e) =>
                   setDraft((d) => ({ ...d, defaultModel: e.target.value.trim() || null }))
                 }
-                placeholder="Optional model identifier…"
+                placeholder={
+                  kind === 'openrouter' && draft.params.freeModelsOnly === true
+                    ? 'openrouter/free'
+                    : 'Optional model identifier…'
+                }
                 className="font-mono"
               />
+              {kind === 'openrouter' && providerModels.some((m) => m.isFree) && (
+                <Select
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setDraft((d) => ({ ...d, defaultModel: e.target.value }))
+                    }
+                  }}
+                  className="mt-1.5 h-7.5 text-[11px]"
+                >
+                  <option value="">Pick a discovered free ($0) OpenRouter model…</option>
+                  {providerModels
+                    .filter((m) => m.isFree && m.type !== 'embedding' && m.type !== 'image')
+                    .map((m) => (
+                      <option key={m.modelId} value={m.modelId}>
+                        {m.modelId}
+                      </option>
+                    ))}
+                </Select>
+              )}
             </div>
 
             {catalog.params.map((spec) => (

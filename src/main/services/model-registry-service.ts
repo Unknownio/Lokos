@@ -6,16 +6,37 @@ import type {
   ProviderConfigDTO,
   RegistryModelDTO
 } from '@shared/types'
-import type { Db } from '../db/database'
+import { tx, type Db } from '../db/database'
 import type { ProviderService } from './provider-service'
 
 interface PrefRow {
   config_id: string
   model_id: string
   favorite: number
+  hidden: number | null
   system_prompt_id: string | null
   capability_overrides: string
   context_window_override: number | null
+}
+
+export function isFreeModel(
+  model: Pick<ModelInfo, 'modelId' | 'pricing' | 'details'>,
+  locality: 'local' | 'cloud',
+  provider?: Pick<ProviderConfigDTO, 'kind' | 'params'>
+): boolean {
+  if (locality === 'local') return true
+  if (provider?.kind === 'gemini' && provider.params.freeTier === true) return true
+  if (model.details.free === true) return true
+  const idLower = model.modelId.toLowerCase()
+  if (idLower.endsWith(':free') || idLower === 'openrouter/free') return true
+  if (
+    model.pricing !== null &&
+    model.pricing.inputPerMTok === 0 &&
+    model.pricing.outputPerMTok === 0
+  ) {
+    return true
+  }
+  return false
 }
 
 function availabilityFor(p: ProviderConfigDTO): ModelAvailability {
@@ -65,6 +86,17 @@ export class ModelRegistryService {
       }
     }
     const ctxOverride = pref?.context_window_override ?? null
+    const favorite = pref?.favorite === 1
+    const isFree = isFreeModel(model, provider.locality, provider)
+    const hiddenOverride =
+      pref?.hidden === 1 ? true : pref?.hidden === 0 ? false : null
+    const defaultHiddenByOpenRouterFree =
+      provider.kind === 'openrouter' &&
+      provider.params.freeModelsOnly === true &&
+      !isFree &&
+      !favorite
+    const hidden = hiddenOverride !== null ? hiddenOverride : defaultHiddenByOpenRouterFree
+
     return {
       ...model,
       locality: provider.locality,
@@ -76,7 +108,10 @@ export class ModelRegistryService {
       providerName: provider.name,
       providerEnabled: provider.enabled,
       availability: availabilityFor(provider),
-      favorite: pref?.favorite === 1,
+      favorite,
+      hidden,
+      hiddenOverride,
+      isFree,
       systemPromptId: pref?.system_prompt_id ?? null
     }
   }
@@ -92,6 +127,7 @@ export class ModelRegistryService {
     }
     return out.sort((a, b) => {
       if (a.favorite !== b.favorite) return a.favorite ? -1 : 1
+      if (a.hidden !== b.hidden) return a.hidden ? 1 : -1
       if (a.providerName !== b.providerName) return a.providerName.localeCompare(b.providerName)
       return a.modelId.localeCompare(b.modelId)
     })
@@ -108,7 +144,7 @@ export class ModelRegistryService {
     if (!found) return null
     const pref = this.db
       .prepare('SELECT * FROM model_preferences WHERE config_id = ? AND model_id = ?')
-      .get(configId, modelId) as PrefRow | undefined
+      .get(configId, modelId) as unknown as PrefRow | undefined
     return this.combine(found, provider, pref)
   }
 
@@ -121,13 +157,21 @@ export class ModelRegistryService {
     this.providers.get(configId)
     const existing = this.db
       .prepare('SELECT * FROM model_preferences WHERE config_id = ? AND model_id = ?')
-      .get(configId, modelId) as PrefRow | undefined
+      .get(configId, modelId) as unknown as PrefRow | undefined
 
     const prevOverrides: Partial<ModelCapabilities> = existing?.capability_overrides
       ? (JSON.parse(existing.capability_overrides) as Partial<ModelCapabilities>)
       : {}
 
     const favorite = patch.favorite !== undefined ? (patch.favorite ? 1 : 0) : (existing?.favorite ?? 0)
+    const hidden =
+      patch.hidden !== undefined
+        ? patch.hidden === null
+          ? null
+          : patch.hidden
+            ? 1
+            : 0
+        : (existing?.hidden ?? null)
     const systemPromptId =
       patch.systemPromptId !== undefined ? patch.systemPromptId : (existing?.system_prompt_id ?? null)
 
@@ -147,10 +191,11 @@ export class ModelRegistryService {
 
     this.db
       .prepare(
-        `INSERT INTO model_preferences (config_id, model_id, favorite, system_prompt_id, capability_overrides, context_window_override, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO model_preferences (config_id, model_id, favorite, hidden, system_prompt_id, capability_overrides, context_window_override, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(config_id, model_id) DO UPDATE SET
            favorite = excluded.favorite,
+           hidden = excluded.hidden,
            system_prompt_id = excluded.system_prompt_id,
            capability_overrides = excluded.capability_overrides,
            context_window_override = excluded.context_window_override,
@@ -160,6 +205,7 @@ export class ModelRegistryService {
         configId,
         modelId,
         favorite,
+        hidden,
         systemPromptId,
         JSON.stringify(nextOverrides),
         contextWindowOverride,
@@ -167,5 +213,26 @@ export class ModelRegistryService {
       )
 
     return this.getModel(configId, modelId)
+  }
+
+  setBulkHidden(items: { configId: string; modelId: string }[], hidden: boolean | null): void {
+    if (items.length === 0) return
+    const validProviders = new Set(this.providers.list().map((p) => p.id))
+    const hiddenVal = hidden === null ? null : hidden ? 1 : 0
+    const now = Date.now()
+
+    tx(this.db, () => {
+      const stmt = this.db.prepare(
+        `INSERT INTO model_preferences (config_id, model_id, favorite, hidden, system_prompt_id, capability_overrides, context_window_override, updated_at)
+         VALUES (?, ?, 0, ?, NULL, '{}', NULL, ?)
+         ON CONFLICT(config_id, model_id) DO UPDATE SET
+           hidden = excluded.hidden,
+           updated_at = excluded.updated_at`
+      )
+      for (const item of items) {
+        if (!validProviders.has(item.configId)) continue
+        stmt.run(item.configId, item.modelId, hiddenVal, now)
+      }
+    })
   }
 }

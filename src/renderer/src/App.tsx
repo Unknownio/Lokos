@@ -1,7 +1,9 @@
 import { useEffect } from 'react'
 import { AppShell } from './components/AppShell'
 import { ipcOn } from './lib/ipc-client'
+import { stopSpeaking } from './lib/voice'
 import { useAppStore } from './store/app-store'
+import { AgentsView } from './views/AgentsView'
 import { AnalyticsView } from './views/AnalyticsView'
 import { ChatView } from './views/ChatView'
 import { ComparisonView } from './views/ComparisonView'
@@ -17,7 +19,10 @@ export function App() {
   const bootstrap = useAppStore((s) => s.bootstrap)
   const handleStreamEvent = useAppStore((s) => s.handleStreamEvent)
   const handleComparisonStream = useAppStore((s) => s.handleComparisonStream)
+  const handleAgentStream = useAppStore((s) => s.handleAgentStream)
   const setUpdateStatus = useAppStore((s) => s.setUpdateStatus)
+  const reloadMemory = useAppStore((s) => s.reloadMemory)
+  const pushToast = useAppStore((s) => s.pushToast)
 
   useEffect(() => {
     void bootstrap()
@@ -33,12 +38,25 @@ export function App() {
     const offUpdates = ipcOn('updates:changed', (status) => {
       setUpdateStatus(status)
     })
+    const offAgents = ipcOn('agents:stream', (payload) => {
+      handleAgentStream(payload)
+    })
+    const offEmergency = ipcOn('agents:emergencyStopped', ({ count }) => {
+      stopSpeaking()
+      pushToast('info', `Emergency Stop triggered — halted ${count} active agent run(s).`)
+    })
+    const offMemory = ipcOn('memory:changed', () => {
+      void reloadMemory()
+    })
     return () => {
       offChat()
       offCompare()
       offUpdates()
+      offAgents()
+      offEmergency()
+      offMemory()
     }
-  }, [handleStreamEvent, handleComparisonStream, setUpdateStatus])
+  }, [handleStreamEvent, handleComparisonStream, handleAgentStream, setUpdateStatus, reloadMemory, pushToast])
 
   if (!ready) {
     return (
@@ -64,12 +82,11 @@ export function App() {
       {section === 'chat' && <ChatView />}
       {section === 'compare' && <ComparisonView />}
       {(section === 'models' || section === 'providers') && <ModelsView />}
+      {section === 'agents' && <AgentsView />}
       {section === 'prompts' && <PromptsView />}
       {(section === 'analytics' || section === 'dashboard') && <AnalyticsView />}
       {section === 'settings' && <SettingsView />}
-      {(section === 'agents' || section === 'documents') && (
-        <PhasePreviewView section={section} />
-      )}
+      {section === 'documents' && <PhasePreviewView section={section} />}
     </AppShell>
   )
 }

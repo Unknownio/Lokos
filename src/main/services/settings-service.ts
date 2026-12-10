@@ -19,7 +19,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   routerRetryDelayMs: 800,
   routerMaxCostUsd: null,
   routerMaxLatencyMs: null,
-  checkUpdatesOnStartup: true
+  checkUpdatesOnStartup: true,
+  autoCompactThresholdTokens: 24000
 }
 
 function isCompatibleValue(key: keyof AppSettings, val: unknown): boolean {
@@ -29,6 +30,7 @@ function isCompatibleValue(key: keyof AppSettings, val: unknown): boolean {
     case 'routerLocalityPreference':
       return (
         val === 'balanced' ||
+        val === 'free-only' ||
         val === 'prefer-local' ||
         val === 'local-only' ||
         val === 'prefer-cloud'
@@ -53,6 +55,7 @@ function isCompatibleValue(key: keyof AppSettings, val: unknown): boolean {
     case 'defaultMaxOutputTokens':
     case 'routerMaxCostUsd':
     case 'routerMaxLatencyMs':
+    case 'autoCompactThresholdTokens':
       return val === null || (typeof val === 'number' && Number.isFinite(val))
   }
 }

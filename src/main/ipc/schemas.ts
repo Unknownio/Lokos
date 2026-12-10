@@ -9,6 +9,44 @@ const requestId = z.string().min(8).max(120).regex(/^[A-Za-z0-9_-]+$/)
 const modelId = z.string().min(1).max(300)
 const promptCategory = z.enum(['programming', 'research', 'writing', 'analysis', 'custom'])
 const taskCategory = z.enum(['simple', 'coding', 'reasoning', 'document', 'vision', 'private'])
+const agentToolId = z.enum([
+  'list_workspace_files',
+  'search_workspace_code',
+  'read_workspace_file',
+  'write_workspace_file',
+  'run_workspace_command',
+  'capture_screen',
+  'open_application_or_url',
+  'list_open_windows',
+  'focus_window',
+  'computer_mouse_action',
+  'computer_keyboard_action',
+  'clipboard_action',
+  'calculator',
+  'analyze_structured_data',
+  'http_fetch',
+  'memory_recall',
+  'memory_save'
+])
+
+const agentInput = z
+  .object({
+    name: z.string().min(1).max(120),
+    description: z.string().max(500),
+    rolePrompt: z.string().max(50_000),
+    configId: uuidOrAuto.nullable(),
+    modelId: z.string().max(300).nullable(),
+    workspaceFolders: z.array(z.string().min(1).max(1024)).max(20),
+    enabledTools: z.array(agentToolId).max(30),
+    approvalMode: z.enum(['confirm-all', 'confirm-sensitive', 'autonomous']),
+    maxSteps: z.number().int().min(1).max(25),
+    voiceAutoSpeak: z.boolean(),
+    screenWatchEnabled: z.boolean(),
+    screenSourceId: z.string().max(200).nullable(),
+    useFreeFileMap: z.boolean().optional(),
+    promptCloudEscalation: z.boolean().optional()
+  })
+  .strict()
 
 const providerInput = z
   .object({
@@ -36,6 +74,7 @@ const capabilityFlag = z.boolean().nullable().optional()
 const modelPreferencePatch = z
   .object({
     favorite: z.boolean().optional(),
+    hidden: z.boolean().nullable().optional(),
     systemPromptId: entityId.nullable().optional(),
     capabilityOverrides: z
       .object({
@@ -60,11 +99,18 @@ const promptInput = z
   })
   .strict()
 
+const memoryCategory = z.enum(['general', 'preference', 'project', 'fact', 'instruction'])
+const memorySource = z.enum(['manual', 'chat', 'agent'])
+
 const memoryInput = z
   .object({
     key: z.string().min(1).max(120),
     content: z.string().min(1).max(10_000),
-    enabled: z.boolean()
+    enabled: z.boolean(),
+    category: memoryCategory.optional(),
+    tags: z.array(z.string().min(1).max(48)).max(20).optional(),
+    pinned: z.boolean().optional(),
+    source: memorySource.optional()
   })
   .strict()
 
@@ -116,14 +162,15 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
       defaultTopP: z.number().min(0).max(1).nullable().optional(),
       defaultMaxOutputTokens: z.number().int().min(1).max(1_000_000).nullable().optional(),
       routerLocalityPreference: z
-        .enum(['balanced', 'prefer-local', 'local-only', 'prefer-cloud'])
+        .enum(['balanced', 'prefer-local', 'local-only', 'free-only', 'prefer-cloud'])
         .optional(),
       routerEnableFallback: z.boolean().optional(),
       routerMaxRetries: z.number().int().min(0).max(3).optional(),
       routerRetryDelayMs: z.number().int().min(100).max(10_000).optional(),
       routerMaxCostUsd: z.number().min(0).max(1000).nullable().optional(),
       routerMaxLatencyMs: z.number().int().min(500).max(3_600_000).nullable().optional(),
-      checkUpdatesOnStartup: z.boolean().optional()
+      checkUpdatesOnStartup: z.boolean().optional(),
+      autoCompactThresholdTokens: z.number().int().min(2000).max(1_000_000).nullable().optional()
     })
     .strict(),
 
@@ -156,6 +203,12 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
       patch: modelPreferencePatch
     })
     .strict(),
+  'models:setBulkHidden': z
+    .object({
+      items: z.array(z.object({ configId: uuid, modelId }).strict()).max(5000),
+      hidden: z.boolean().nullable()
+    })
+    .strict(),
 
   /* Prompts */
   'prompts:list': none,
@@ -173,6 +226,12 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
 
   /* Memory */
   'memory:list': none,
+  'memory:search': z
+    .object({
+      query: z.string().max(400),
+      limit: z.number().int().min(1).max(100).optional()
+    })
+    .strict(),
   'memory:create': memoryInput,
   'memory:update': z.object({ id: uuid, input: memoryInput }).strict(),
   'memory:delete': z.object({ id: uuid }).strict(),
@@ -220,6 +279,13 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
     .strict(),
   'conversations:delete': z.object({ id: uuid }).strict(),
   'conversations:export': z.object({ id: uuid, format: z.enum(['markdown', 'json']) }).strict(),
+  'conversations:compact': z
+    .object({
+      id: uuid,
+      keepRecentMessages: z.number().int().min(0).max(40).optional()
+    })
+    .strict(),
+  'conversations:clearCompaction': z.object({ id: uuid }).strict(),
 
   /* Multi-Model Streaming Chat */
   'chat:send': z
@@ -298,6 +364,69 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
   /* GitHub Release Updates (Unknownio/Lokos) */
   'updates:status': none,
   'updates:check': none,
+
+  /* Phase 4: Agents, Workspace Folders, Voice, Screen Watch & Computer Control */
+  'agents:tools': none,
+  'agents:list': none,
+  'agents:create': agentInput,
+  'agents:update': z.object({ id: entityId, input: agentInput }).strict(),
+  'agents:delete': z.object({ id: entityId }).strict(),
+  'agents:pickFolder': none,
+  'agents:snapshotFolder': z
+    .object({ folderPath: z.string().min(1).max(1024).optional() })
+    .strict(),
+  'agents:runs:list': z.object({ agentId: entityId }).strict(),
+  'agents:runs:get': z.object({ id: uuid }).strict(),
+  'agents:runs:create': z
+    .object({ agentId: entityId, title: z.string().max(200).optional() })
+    .strict(),
+  'agents:runs:delete': z.object({ id: uuid }).strict(),
+  'agents:runs:compact': z
+    .object({
+      id: uuid,
+      keepRecentTurns: z.number().int().min(0).max(40).optional()
+    })
+    .strict(),
+  'agents:runs:clearCompaction': z.object({ id: uuid }).strict(),
+  'agents:fileMap:get': z.object({ agentId: entityId }).strict(),
+  'agents:fileMap:build': z
+    .object({
+      requestId,
+      agentId: entityId,
+      force: z.boolean().optional()
+    })
+    .strict(),
+  'agents:execute': z
+    .object({
+      runRequestId: requestId,
+      agentId: entityId,
+      runId: uuid,
+      prompt: z.string().min(1).max(200_000),
+      includeScreenFrame: z.boolean().optional(),
+      screenSourceId: z.string().max(200).nullable().optional(),
+      overrideConfigId: uuid.nullable().optional(),
+      overrideModelId: modelId.nullable().optional(),
+      escalationContext: z.string().max(30_000).nullable().optional()
+    })
+    .strict(),
+  'agents:cancel': z.object({ runRequestId: requestId }).strict(),
+  'agents:resolveApproval': z
+    .object({
+      approvalId: requestId,
+      decision: z.enum(['approve-once', 'approve-session', 'deny'])
+    })
+    .strict(),
+  'screen:sources': none,
+  'screen:capture': z
+    .object({ sourceId: z.string().max(200).nullable().optional() })
+    .strict(),
+  'voice:transcribe': z
+    .object({
+      audioBase64: z.string().min(16).max(25 * 1024 * 1024),
+      mimeType: z.string().min(3).max(80),
+      configId: uuid.nullable().optional()
+    })
+    .strict(),
 
   'activity:recent': z.object({ limit: z.number().int().min(1).max(200) }).strict()
 }

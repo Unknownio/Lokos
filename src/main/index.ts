@@ -1,4 +1,16 @@
-import { app, BrowserWindow, nativeTheme, safeStorage, session, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  desktopCapturer,
+  dialog,
+  globalShortcut,
+  nativeTheme,
+  safeStorage,
+  screen,
+  session,
+  shell
+} from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -8,6 +20,12 @@ import { createLogger, initLogger } from './logger'
 import { HttpClient } from './net/http'
 import { CredentialStore, type SecretCipher } from './security/credentials'
 import { ActivityService } from './services/activity-service'
+import { AgentService } from './services/agent-service'
+import {
+  AgentToolsService,
+  createWorkspaceFolderSnapshot,
+  type DesktopPlatformBridge
+} from './services/agent-tools-service'
 import { ComparisonService } from './services/comparison-service'
 import { ConversationService } from './services/conversation-service'
 import { MemoryService } from './services/memory-service'
@@ -29,6 +47,7 @@ if (!app.requestSingleInstanceLock()) {
 
 const electronCipher: SecretCipher = {
   isAvailable: () => safeStorage.isEncryptionAvailable(),
+  isAvailableAsync: () => safeStorage.isAsyncEncryptionAvailable(),
   backend: () => {
     if (process.platform === 'win32') return 'windows-dpapi'
     if (process.platform === 'darwin') return 'macos-keychain'
@@ -39,7 +58,9 @@ const electronCipher: SecretCipher = {
     }
   },
   encrypt: (s) => safeStorage.encryptString(s),
-  decrypt: (b) => safeStorage.decryptString(b)
+  encryptAsync: (s) => safeStorage.encryptStringAsync(s),
+  decrypt: (b) => safeStorage.decryptString(b),
+  decryptAsync: (b) => safeStorage.decryptStringAsync(b)
 }
 
 function buildCsp(): string {
@@ -130,17 +151,19 @@ function runSmokeScreenshot(win: BrowserWindow, file: string): void {
   })
 }
 
-app.whenReady().then(() => {
-  const userData = app.getPath('userData')
-  mkdirSync(userData, { recursive: true })
-  initLogger(join(userData, 'logs'))
-  const log = createLogger('main')
-  log.info('starting', { version: appVersion(), platform: process.platform })
+app
+  .whenReady()
+  .then(async () => {
+    const userData = app.getPath('userData')
+    mkdirSync(userData, { recursive: true })
+    initLogger(join(userData, 'logs'))
+    const log = createLogger('main')
+    log.info('starting', { version: appVersion(), platform: process.platform })
 
-  const dbPath = join(userData, 'lokos.db')
-  const db = openDatabase(dbPath)
-  const credentials = new CredentialStore(db, electronCipher)
-  credentials.primeRedaction()
+    const dbPath = join(userData, 'lokos.db')
+    const db = openDatabase(dbPath)
+    const credentials = new CredentialStore(db, electronCipher)
+    await credentials.primeRedactionAsync()
   const settings = new SettingsService(db)
   const http = new HttpClient(() => settings.get())
   const activity = new ActivityService(db)
@@ -158,11 +181,105 @@ app.whenReady().then(() => {
     settings,
     router
   )
-  const comparison = new ComparisonService(db, providers, registry, conversations)
+  const comparison = new ComparisonService(db, providers, registry, conversations, memory, settings)
   const updates = new UpdateService(appVersion(), http, settings, createLogger('updates'))
+
+  const desktopBridge: DesktopPlatformBridge = {
+    async listScreenSources() {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 320, height: 180 }
+      })
+      return sources
+        .filter((s) => !s.thumbnail.isEmpty())
+        .map((s) => {
+          const sz = s.thumbnail.getSize()
+          return {
+            id: s.id,
+            name: s.name || (s.id.startsWith('screen:') ? 'Display' : 'Window'),
+            kind: s.id.startsWith('screen:') ? ('screen' as const) : ('window' as const),
+            thumbnailBase64: s.thumbnail.toJPEG(72).toString('base64'),
+            width: sz.width,
+            height: sz.height
+          }
+        })
+    },
+    async captureScreen(sourceId) {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 1280, height: 720 }
+      })
+      const picked =
+        (sourceId ? sources.find((s) => s.id === sourceId) : undefined) ??
+        sources.find((s) => s.id.startsWith('screen:')) ??
+        sources[0]
+      if (!picked || picked.thumbnail.isEmpty()) {
+        throw new Error('Could not capture screen frame (no active display source available).')
+      }
+      const sz = picked.thumbnail.getSize()
+      return {
+        sourceId: picked.id,
+        sourceName: picked.name || 'Screen',
+        mimeType: 'image/jpeg',
+        dataBase64: picked.thumbnail.toJPEG(78).toString('base64'),
+        width: sz.width,
+        height: sz.height,
+        capturedAt: Date.now()
+      }
+    },
+    getDisplayBounds(sourceId) {
+      const all = screen.getAllDisplays()
+      if (sourceId && sourceId.startsWith('screen:')) {
+        const parts = sourceId.split(':')
+        const displayId = Number(parts[1])
+        const matched = Number.isFinite(displayId) ? all.find((d) => d.id === displayId) : undefined
+        if (matched) return matched.bounds
+      }
+      return screen.getPrimaryDisplay().bounds
+    },
+    openPath: (targetPath) => shell.openPath(targetPath),
+    openExternalUrl: (url) => openExternalSafe(url),
+    readClipboard: () => clipboard.readText(),
+    writeClipboard: (text) => clipboard.writeText(text)
+  }
+
+  const agentTools = new AgentToolsService(http, desktopBridge, memory)
+  const agents = new AgentService(
+    db,
+    providers,
+    registry,
+    router,
+    settings,
+    memory,
+    activity,
+    agentTools,
+    desktopBridge,
+    credentials,
+    http,
+    userData
+  )
+
+  try {
+    globalShortcut.register('CommandOrControl+Shift+Period', () => {
+      const stopped = agents.cancelAllActiveRuns()
+      if (stopped > 0) {
+        for (const win of BrowserWindow.getAllWindows()) {
+          sendEvent(win.webContents, 'agents:emergencyStopped', { count: stopped })
+        }
+      }
+    })
+  } catch {
+    // non-fatal if shortcut already bound by OS
+  }
   updates.onChange((status) => {
     for (const win of BrowserWindow.getAllWindows()) {
       sendEvent(win.webContents, 'updates:changed', status)
+    }
+  })
+
+  memory.onChange(() => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      sendEvent(win.webContents, 'memory:changed', undefined)
     }
   })
 
@@ -180,12 +297,26 @@ app.whenReady().then(() => {
   })
   nativeTheme.themeSource = settings.get().theme
 
-  // Security: strict CSP on every response, deny every permission request.
+  // Security: strict CSP on every response; permit microphone audio ONLY for our own trusted renderer URL.
   session.defaultSession.webRequest.onHeadersReceived((details, cb) => {
     cb({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [buildCsp()] } })
   })
-  session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false))
-  session.defaultSession.setPermissionCheckHandler(() => false)
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => {
+    const reqUrl = details?.requestingUrl || wc.getURL()
+    const mediaTypes = (details as { mediaTypes?: string[] } | undefined)?.mediaTypes
+    const isAudioOnly = !mediaTypes || mediaTypes.every((t) => t === 'audio')
+    if (perm === 'media' && isAudioOnly && isTrustedUrl(reqUrl)) {
+      cb(true)
+      return
+    }
+    cb(false)
+  })
+  session.defaultSession.setPermissionCheckHandler((wc, perm, requestingOrigin) => {
+    if (perm === 'media' && wc && isTrustedUrl(requestingOrigin || wc.getURL())) {
+      return true
+    }
+    return false
+  })
 
   const handlers: Handlers = {
     'app:info': () => ({
@@ -205,8 +336,8 @@ app.whenReady().then(() => {
 
     /* Providers */
     'providers:list': () => providers.list(),
-    'providers:create': (input) => providers.create(input),
-    'providers:update': ({ id, input }) => providers.update(id, input),
+    'providers:create': (input) => providers.createAsync(input),
+    'providers:update': ({ id, input }) => providers.updateAsync(id, input),
     'providers:delete': ({ id }) => providers.delete(id),
     'providers:test': ({ id }) => providers.test(id),
     'providers:models': ({ id, refresh }) => (refresh ? providers.refreshModels(id) : providers.cachedModels(id)),
@@ -224,6 +355,7 @@ app.whenReady().then(() => {
     'models:registry': () => registry.listAll(),
     'models:setPreference': ({ configId, modelId, patch }) =>
       registry.setPreference(configId, modelId, patch),
+    'models:setBulkHidden': ({ items, hidden }) => registry.setBulkHidden(items, hidden),
 
     /* Prompts */
     'prompts:list': () => prompts.list(),
@@ -235,6 +367,7 @@ app.whenReady().then(() => {
 
     /* Memory */
     'memory:list': () => memory.list(),
+    'memory:search': ({ query, limit }) => memory.search(query, { limit }),
     'memory:create': (input) => memory.create(input),
     'memory:update': ({ id, input }) => memory.update(id, input),
     'memory:delete': ({ id }) => memory.delete(id),
@@ -252,6 +385,9 @@ app.whenReady().then(() => {
     'conversations:update': ({ id, patch }) => conversations.updateConversation(id, patch),
     'conversations:delete': ({ id }) => conversations.deleteConversation(id),
     'conversations:export': ({ id, format }) => conversations.exportConversation(id, format),
+    'conversations:compact': ({ id, keepRecentMessages }) =>
+      conversations.compactConversation(id, keepRecentMessages),
+    'conversations:clearCompaction': ({ id }) => conversations.clearCompaction(id),
 
     /* Multi-Model Streaming Chat */
     'chat:send': (input, { sender }) =>
@@ -310,6 +446,56 @@ app.whenReady().then(() => {
     'updates:status': () => updates.getStatus(),
     'updates:check': () => updates.checkForUpdates(),
 
+    /* Phase 4: Agents, Workspace Folders, Voice, Screen Watch & Computer Control */
+    'agents:tools': () => agentTools.listCatalog(),
+    'agents:list': () => agents.listAgents(),
+    'agents:create': (input) => agents.createAgent(input),
+    'agents:update': ({ id, input }) => agents.updateAgent(id, input),
+    'agents:delete': ({ id }) => agents.deleteAgent(id),
+    'agents:pickFolder': async () => {
+      const res = await dialog.showOpenDialog(mainWindow ?? BrowserWindow.getAllWindows()[0]!, {
+        title: 'Select Project / Workspace Folder',
+        properties: ['openDirectory']
+      })
+      if (res.canceled || !res.filePaths[0]) return null
+      return res.filePaths[0]
+    },
+    'agents:snapshotFolder': async ({ folderPath }) => {
+      let target = folderPath
+      if (!target) {
+        const res = await dialog.showOpenDialog(mainWindow ?? BrowserWindow.getAllWindows()[0]!, {
+          title: 'Attach Project Folder Snapshot to Chat',
+          properties: ['openDirectory']
+        })
+        if (res.canceled || !res.filePaths[0]) return null
+        target = res.filePaths[0]
+      }
+      return createWorkspaceFolderSnapshot(target, userData)
+    },
+    'agents:runs:list': ({ agentId }) => agents.listRuns(agentId),
+    'agents:runs:get': ({ id }) => agents.getRun(id),
+    'agents:runs:create': ({ agentId, title }) => agents.createRun(agentId, title),
+    'agents:runs:delete': ({ id }) => agents.deleteRun(id),
+    'agents:runs:compact': ({ id, keepRecentTurns }) => agents.compactRun(id, keepRecentTurns),
+    'agents:runs:clearCompaction': ({ id }) => agents.clearRunCompaction(id),
+    'agents:fileMap:get': ({ agentId }) => agents.getWorkspaceFileMaps(agentId),
+    'agents:fileMap:build': ({ requestId, agentId, force }, { sender }) =>
+      agents.buildWorkspaceFileMaps({ requestId, agentId, force }, (progress) =>
+        sendEvent(sender, 'agents:fileMapProgress', progress)
+      ),
+    'agents:execute': (input, { sender }) =>
+      agents.executeRun(input, (streamPayload) =>
+        sendEvent(sender, 'agents:stream', streamPayload)
+      ),
+    'agents:cancel': ({ runRequestId }) => {
+      agents.cancelRun(runRequestId)
+    },
+    'agents:resolveApproval': ({ approvalId, decision }) =>
+      agents.resolveApproval(approvalId, decision),
+    'screen:sources': () => desktopBridge.listScreenSources(),
+    'screen:capture': ({ sourceId }) => desktopBridge.captureScreen(sourceId),
+    'voice:transcribe': (input) => agents.transcribeAudio(input),
+
     'activity:recent': ({ limit }) => activity.recent(limit)
   }
   registerIpc(handlers, isTrustedUrl, createLogger('ipc'))
@@ -332,15 +518,31 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow()
   })
-  app.on('before-quit', () => {
-    providers.cancelAll()
-    try {
-      db.close()
-    } catch {
-      // already closed
-    }
+    app.on('before-quit', () => {
+      try {
+        globalShortcut.unregisterAll()
+      } catch {
+        // ignore
+      }
+      agents.cancelAllActiveRuns()
+      providers.cancelAll()
+      try {
+        db.close()
+      } catch {
+        // already closed
+      }
+    })
   })
-})
+  .catch((err: unknown) => {
+    const msg = err instanceof Error ? `${err.message}\n\n${err.stack ?? ''}` : String(err)
+    console.error('[Lokos fatal startup error]', msg)
+    try {
+      dialog.showErrorBox('Lokos Failed to Start', msg)
+    } catch {
+      // ignore in headless mode
+    }
+    app.exit(1)
+  })
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()

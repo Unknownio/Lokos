@@ -44,7 +44,7 @@ export const PROVIDER_CATALOG: Record<ProviderKind, ProviderCatalogEntry> = {
   gemini: {
     kind: 'gemini',
     label: 'Google Gemini',
-    description: 'Gemini models through the Google Generative Language API.',
+    description: 'Active Gemini models through the Google Generative Language API (deprecated generations automatically filtered).',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     locality: 'cloud',
     apiKey: 'required',
@@ -52,7 +52,14 @@ export const PROVIDER_CATALOG: Record<ProviderKind, ProviderCatalogEntry> = {
     docsUrl: 'https://ai.google.dev/api',
     baseUrlHelp: 'Leave at default unless you route through a proxy.',
     defaultTimeoutMs: 60_000,
-    params: []
+    params: [
+      {
+        key: 'freeTier',
+        label: 'Google AI Studio Free Tier key ($0)',
+        type: 'boolean',
+        help: 'Enable if this API key uses Google AI Studio’s $0 free tier (no Cloud Billing attached) so Gemini is included in Free ($0) filters and Free-only Auto Routing.'
+      }
+    ]
   },
   anthropic: {
     kind: 'anthropic',
@@ -81,6 +88,12 @@ export const PROVIDER_CATALOG: Record<ProviderKind, ProviderCatalogEntry> = {
     baseUrlHelp: 'Leave at default.',
     defaultTimeoutMs: 90_000,
     params: [
+      {
+        key: 'freeModelsOnly',
+        label: 'Select free models by default',
+        type: 'boolean',
+        help: 'Show and select $0 / :free OpenRouter models by default, hiding paid OpenRouter models unless starred or manually unhidden.'
+      },
       { key: 'appTitle', label: 'App title (X-Title)', type: 'string', help: 'Optional attribution shown on openrouter.ai.', placeholder: 'Lokos' }
     ]
   },

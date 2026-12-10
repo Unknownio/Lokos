@@ -16,8 +16,10 @@ import type {
 import type { Db } from '../db/database'
 import { ProviderError, toProviderError } from '../providers/errors'
 import { estimateCostUsd, type ConversationService } from './conversation-service'
+import type { MemoryService } from './memory-service'
 import type { ModelRegistryService } from './model-registry-service'
 import type { ProviderService } from './provider-service'
+import type { SettingsService } from './settings-service'
 
 interface RunRow {
   id: string
@@ -54,7 +56,9 @@ export class ComparisonService {
     private readonly db: Db,
     private readonly providers: ProviderService,
     private readonly registry: ModelRegistryService,
-    private readonly conversations: ConversationService
+    private readonly conversations: ConversationService,
+    private readonly memory?: MemoryService,
+    private readonly settings?: SettingsService
   ) {}
 
   private toResultDTO(r: ResultRow): ComparisonResultDTO {
@@ -156,8 +160,20 @@ export class ComparisonService {
     }
 
     const messages: ChatMessage[] = []
+    const sysSections: string[] = []
+    const appSettings = this.settings?.get()
+    if (appSettings?.globalSystemPromptEnabled && appSettings.globalSystemPrompt.trim()) {
+      sysSections.push(appSettings.globalSystemPrompt.trim())
+    }
     if (systemPrompt?.trim()) {
-      messages.push({ role: 'system', content: [{ type: 'text', text: systemPrompt.trim() }] })
+      sysSections.push(systemPrompt.trim())
+    }
+    if ((!appSettings || appSettings.memoryEnabled) && this.memory) {
+      const { block } = this.memory.buildMemoryContextForPrompt(prompt)
+      if (block) sysSections.push(block)
+    }
+    if (sysSections.length > 0) {
+      messages.push({ role: 'system', content: [{ type: 'text', text: sysSections.join('\n\n') }] })
     }
 
     const parts: ChatContentPart[] = []

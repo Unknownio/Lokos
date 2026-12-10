@@ -367,6 +367,13 @@ export class RouterService {
           pricing: null,
           locality: p.locality,
           favorite: false,
+          hidden: false,
+          hiddenOverride: null,
+          isFree:
+            p.locality === 'local' ||
+            (p.kind === 'gemini' && p.params.freeTier === true) ||
+            p.defaultModel.toLowerCase().endsWith(':free') ||
+            p.defaultModel.toLowerCase() === 'openrouter/free',
           systemPromptId: null,
           details: {},
           fetchedAt: Date.now()
@@ -378,6 +385,16 @@ export class RouterService {
     const scored: RoutedCandidateDTO[] = []
 
     for (const m of candidatesPool) {
+      if (m.hidden) {
+        rejected.push({
+          configId: m.configId,
+          providerName: m.providerName,
+          modelId: m.modelId,
+          locality: m.locality,
+          reason: 'Hidden by user or OpenRouter free-only default'
+        })
+        continue
+      }
       if (!m.providerEnabled) {
         rejected.push({
           configId: m.configId,
@@ -389,6 +406,19 @@ export class RouterService {
         continue
       }
       if (m.type === 'embedding' || m.type === 'image' || m.type === 'audio' || m.type === 'other') {
+        continue
+      }
+      if (s.routerLocalityPreference === 'free-only' && !m.isFree) {
+        rejected.push({
+          configId: m.configId,
+          providerName: m.providerName,
+          modelId: m.modelId,
+          locality: m.locality,
+          reason:
+            m.providerKind === 'gemini'
+              ? 'Excluded by Free & Local ($0) Only router mode (enable "AI Studio Free Tier" on Gemini if using a free key)'
+              : 'Excluded by router Free & Local ($0) Only preference'
+        })
         continue
       }
       if (enforcedLocalOnly && m.locality === 'cloud') {
@@ -496,6 +526,9 @@ export class RouterService {
       } else if (s.routerLocalityPreference === 'prefer-cloud' && m.locality === 'cloud') {
         score += 22
         reasons.push('Cloud API preferred')
+      } else if (s.routerLocalityPreference === 'free-only' && m.isFree) {
+        score += 24
+        reasons.push(m.locality === 'local' ? 'Local ($0)' : 'Free ($0) model')
       } else if (enforcedLocalOnly && m.locality === 'local') {
         score += 30
         reasons.push('Local privacy boundary')
@@ -517,7 +550,7 @@ export class RouterService {
         }
         case 'coding': {
           if (
-            /(coder|codestral|sonnet|opus|gpt-4|gpt-5|o1|o3|o4|qwen2\.5|qwen3|deepseek|gemini-2\.5-pro)/.test(
+            /(coder|codestral|sonnet|opus|gpt-4|gpt-5|o1|o3|o4|qwen2\.5|qwen3|deepseek|gemini-4|gemini-3\.8)/.test(
               idLower
             )
           ) {

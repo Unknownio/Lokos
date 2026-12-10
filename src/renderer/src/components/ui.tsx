@@ -168,10 +168,14 @@ export function Textarea({ className, ...rest }: TextareaHTMLAttributes<HTMLText
 }
 
 export function Select({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
+  const hasCustomWidth = Boolean(className && /\bw-/.test(className))
+  const hasCustomHeight = Boolean(className && /\bh-/.test(className))
   return (
     <select
       className={clsx(
-        'h-8.5 w-full rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 text-[12.5px] text-[var(--fg-primary)] focus:border-[var(--border-focus)] focus:outline-none transition-colors duration-150',
+        !hasCustomHeight && 'h-8.5',
+        !hasCustomWidth && 'w-full',
+        'rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 text-[12.5px] text-[var(--fg-primary)] focus:border-[var(--border-focus)] focus:outline-none transition-colors duration-150',
         className
       )}
       {...rest}

@@ -43,6 +43,9 @@ interface ConvRow {
   model_id: string | null
   system_prompt: string
   params: string
+  compacted_summary: string | null
+  compacted_up_to_seq: number | null
+  compacted_at: number | null
   created_at: number
   updated_at: number
 }
@@ -195,6 +198,9 @@ export class ConversationService {
       params,
       messageCount: stat.cnt,
       lastMessagePreview: stat.preview,
+      compactedSummary: r.compacted_summary ?? null,
+      compactedUpToSeq: r.compacted_up_to_seq ?? null,
+      compactedAt: r.compacted_at ?? null,
       createdAt: r.created_at,
       updatedAt: r.updated_at
     }
@@ -266,6 +272,7 @@ export class ConversationService {
       return {
         id: m.id,
         conversationId: m.conversation_id,
+        seq: m.seq,
         role: m.role,
         content: m.content,
         attachments: attByMsg.get(m.id) ?? [],
@@ -504,7 +511,12 @@ export class ConversationService {
     }
   }
 
-  private buildSystemInstruction(conv: ConvRow, configId: string, modelId: string): string {
+  private buildSystemInstruction(
+    conv: ConvRow,
+    configId: string,
+    modelId: string,
+    queryContext = ''
+  ): string {
     const s = this.settings.get()
     const sections: string[] = []
 
@@ -527,14 +539,233 @@ export class ConversationService {
     }
 
     if (s.memoryEnabled) {
-      const items = this.memory.listEnabled()
-      if (items.length > 0) {
-        const memLines = items.map((i) => `- ${i.key}: ${i.content}`).join('\n')
-        sections.push(`User-approved application memory:\n${memLines}`)
+      const { block } = this.memory.buildMemoryContextForPrompt(queryContext, 14, true)
+      if (block) {
+        sections.push(block)
       }
     }
 
+    if (conv.compacted_summary && conv.compacted_up_to_seq !== null) {
+      sections.push(
+        `[Compacted Earlier Conversation Context (messages 1–${conv.compacted_up_to_seq})]\n${conv.compacted_summary.trim()}`
+      )
+    }
+
     return sections.join('\n\n')
+  }
+
+  private pickCompactionTarget(
+    preferredConfigId: string | null,
+    preferredModelId: string | null
+  ): { configId: string; modelId: string } {
+    const s = this.settings.get()
+    let requireLocal = s.localOnlyMode || s.routerLocalityPreference === 'local-only'
+    if (preferredConfigId && preferredConfigId !== 'auto') {
+      try {
+        const p = this.providers.get(preferredConfigId)
+        if (p.locality === 'local') requireLocal = true
+      } catch {
+        // ignore missing provider
+      }
+    }
+
+    const all = this.registry
+      .listAll()
+      .filter(
+        (m) =>
+          m.providerEnabled &&
+          m.type !== 'embedding' &&
+          !m.hidden &&
+          (!requireLocal || m.locality === 'local')
+      )
+
+    // Prefer $0 free or local models first to avoid spending paid tokens on compaction
+    const freeLocal = all.find((m) => m.locality === 'local')
+    if (freeLocal) return { configId: freeLocal.configId, modelId: freeLocal.modelId }
+
+    const freeCloud = all.find((m) => m.isFree)
+    if (freeCloud) return { configId: freeCloud.configId, modelId: freeCloud.modelId }
+
+    if (
+      preferredConfigId &&
+      preferredConfigId !== 'auto' &&
+      preferredModelId &&
+      preferredModelId !== 'auto'
+    ) {
+      try {
+        const p = this.providers.get(preferredConfigId)
+        if (p.enabled && (!requireLocal || p.locality === 'local')) {
+          return { configId: preferredConfigId, modelId: preferredModelId }
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    if (all[0]) return { configId: all[0].configId, modelId: all[0].modelId }
+
+    // Last resort: check enabled providers' defaultModel
+    const fallbackProv = this.providers
+      .list()
+      .find((p) => p.enabled && p.defaultModel && (!requireLocal || p.locality === 'local'))
+    if (fallbackProv && fallbackProv.defaultModel) {
+      return { configId: fallbackProv.id, modelId: fallbackProv.defaultModel }
+    }
+
+    throw new ProviderError(
+      'bad_request',
+      'No active chat model is available to compact this conversation.'
+    )
+  }
+
+  async compactConversation(
+    id: string,
+    keepRecentMessages = 4
+  ): Promise<ConversationDetailDTO> {
+    const conv = this.convRow(id)
+    const allMsgs = this.loadMessages(id)
+    if (allMsgs.length < 3) {
+      throw new ProviderError(
+        'bad_request',
+        'Conversation needs at least 3 messages before compacting context.'
+      )
+    }
+
+    const effectiveKeep =
+      allMsgs.length > keepRecentMessages
+        ? keepRecentMessages
+        : Math.max(1, Math.floor(allMsgs.length / 2))
+    const cutoffIdx = allMsgs.length - effectiveKeep - 1
+    if (cutoffIdx < 0) return this.getConversation(id)
+
+    const cutoffSeq = allMsgs[cutoffIdx]!.seq
+    const prevCompactedSeq = conv.compacted_up_to_seq ?? 0
+    if (conv.compacted_summary && cutoffSeq <= prevCompactedSeq) {
+      return this.getConversation(id)
+    }
+
+    const newlyCompacted = allMsgs.filter((m) => m.seq > prevCompactedSeq && m.seq <= cutoffSeq)
+    if (newlyCompacted.length === 0) {
+      return this.getConversation(id)
+    }
+
+    const target = this.pickCompactionTarget(conv.config_id, conv.model_id)
+    const transcriptLines: string[] = []
+    if (conv.compacted_summary?.trim()) {
+      transcriptLines.push(
+        `### Prior Compacted Summary (up to seq ${prevCompactedSeq})\n${conv.compacted_summary.trim()}\n`
+      )
+    }
+    transcriptLines.push('### Messages to Compact')
+    for (const m of newlyCompacted) {
+      const roleLabel = m.role === 'user' ? 'User' : `Assistant (${m.modelId ?? 'AI'})`
+      const clipped =
+        m.content.length > 6000
+          ? `${m.content.slice(0, 4500)}\n...[truncated ${m.content.length - 5500} chars]...\n${m.content.slice(-1000)}`
+          : m.content
+      const attNote =
+        m.attachments.length > 0
+          ? `\n[Attachments: ${m.attachments.map((a) => `${a.name} (${a.kind})`).join(', ')}]`
+          : ''
+      transcriptLines.push(`[#${m.seq} ${roleLabel}]\n${clipped}${attNote}`)
+    }
+
+    const compactionMessages: ChatMessage[] = [
+      {
+        role: 'system',
+        content: [
+          {
+            type: 'text',
+            text:
+              'You are a high-precision context compaction engine. Compress the conversation history into a dense, token-efficient technical summary so future turns retain full continuity without needing raw earlier transcripts. Preserve exact file paths, function/variable names, error messages, user preferences, architectural decisions, and unresolved tasks. Use concise bullet points under: Goals, Key Decisions & Facts, Technical Artifacts & Code Identifiers, Current State.'
+          }
+        ]
+      },
+      {
+        role: 'user',
+        content: [{ type: 'text', text: transcriptLines.join('\n\n') }]
+      }
+    ]
+
+    const res = await this.providers.streamMessages(
+      `compact_${randomUUID().replace(/-/g, '')}`,
+      target.configId,
+      target.modelId,
+      compactionMessages,
+      { temperature: 0.2, maxOutputTokens: 1200 },
+      () => {},
+      'chat.compact'
+    )
+
+    const summaryText = res.text.trim()
+    if (!summaryText) {
+      throw new ProviderError('bad_response', 'Compaction model returned an empty summary.')
+    }
+
+    const now = Date.now()
+    this.db
+      .prepare(
+        `UPDATE conversations
+         SET compacted_summary = ?, compacted_up_to_seq = ?, compacted_at = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(summaryText, cutoffSeq, now, now, id)
+
+    return this.getConversation(id)
+  }
+
+  clearCompaction(id: string): ConversationDetailDTO {
+    this.convRow(id)
+    this.db
+      .prepare(
+        `UPDATE conversations
+         SET compacted_summary = NULL, compacted_up_to_seq = NULL, compacted_at = NULL, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(Date.now(), id)
+    return this.getConversation(id)
+  }
+
+  private async maybeAutoCompact(
+    conversationId: string,
+    activeConfigId: string,
+    activeModelId: string,
+    upToUserSeq: number
+  ): Promise<void> {
+    const threshold = this.settings.get().autoCompactThresholdTokens
+    if (!threshold || threshold <= 0) return
+
+    const conv = this.convRow(conversationId)
+    const allMsgs = this.loadMessages(conversationId).filter((m) => m.seq < upToUserSeq)
+    const uncompacted = allMsgs.filter((m) => m.seq > (conv.compacted_up_to_seq ?? 0))
+    if (uncompacted.length < 6) return
+
+    const uncompactedTokens =
+      estimateTokensFromText(conv.compacted_summary ?? '') +
+      uncompacted.reduce(
+        (sum, m) =>
+          sum +
+          estimateTokensFromText(m.content) +
+          m.attachments.reduce(
+            (aSum, a) => aSum + (a.kind === 'text' ? estimateTokensFromText(a.data) : 260),
+            0
+          ),
+        0
+      )
+
+    if (uncompactedTokens < threshold) return
+
+    try {
+      // Temporarily align preferred target hint if conversation wasn't pinned yet
+      if (!conv.config_id && activeConfigId !== 'auto') {
+        this.db
+          .prepare('UPDATE conversations SET config_id = ?, model_id = ? WHERE id = ?')
+          .run(activeConfigId, activeModelId, conversationId)
+      }
+      await this.compactConversation(conversationId, 4)
+    } catch {
+      // Auto-compaction is best-effort and must never fail the user's outgoing message
+    }
   }
 
   private buildWireHistory(
@@ -544,20 +775,25 @@ export class ConversationService {
     upToSeqInclusive?: number
   ): ChatMessage[] {
     const out: ChatMessage[] = []
-    const sys = this.buildSystemInstruction(conv, configId, modelId)
+    const allMsgs = this.loadMessages(conv.id)
+    const relevantRecentText = allMsgs
+      .filter((m) => upToSeqInclusive === undefined || m.seq <= upToSeqInclusive)
+      .slice(-4)
+      .map((m) => m.content)
+      .join('\n')
+
+    const sys = this.buildSystemInstruction(conv, configId, modelId, relevantRecentText)
     if (sys) out.push({ role: 'system', content: [{ type: 'text', text: sys }] })
 
-    const allMsgs = this.loadMessages(conv.id)
-    const seqRows = this.db
-      .prepare('SELECT id, seq FROM messages WHERE conversation_id = ? ORDER BY seq ASC')
-      .all(conv.id) as { id: string; seq: number }[]
-    const seqMap = new Map(seqRows.map((r) => [r.id, r.seq]))
+    const compactedCutoff =
+      conv.compacted_summary && conv.compacted_up_to_seq !== null ? conv.compacted_up_to_seq : 0
 
     const regModel = this.registry.getModel(configId, modelId)
     const allowImages = regModel?.capabilities.vision !== false
 
     for (const m of allMsgs) {
-      const seq = seqMap.get(m.id) ?? 0
+      const seq = m.seq
+      if (compactedCutoff > 0 && seq <= compactedCutoff) continue
       if (upToSeqInclusive !== undefined && seq > upToSeqInclusive) continue
       if (m.role === 'assistant' && !m.content.trim()) continue
 
@@ -633,6 +869,7 @@ export class ConversationService {
     overrideParams: GenerationParams | undefined,
     onStream: (assistantMessageId: string, event: StreamEvent) => void
   ): Promise<ConversationDetailDTO> {
+    await this.maybeAutoCompact(conversationId, configId, modelId, upToUserSeq)
     const conv = this.convRow(conversationId)
     const convParams = JSON.parse(conv.params || '{}') as GenerationParams
     const mergedParams: GenerationParams = { ...convParams, ...overrideParams }
@@ -690,22 +927,117 @@ export class ConversationService {
 
     let accumulated = ''
     try {
-      const result = await this.providers.streamMessages(
+      const memEnabled = this.settings.get().memoryEnabled
+      let leadBuf = ''
+      let flushedLead = !memEnabled
+
+      const step1 = await this.providers.streamMessages(
         requestId,
         configId,
         modelId,
         wireMessages,
         mergedParams,
         (ev) => {
-          if (ev.type === 'delta') accumulated += ev.text
-          onStream(assistantId, ev)
+          if (ev.type === 'delta') {
+            if (flushedLead) {
+              accumulated += ev.text
+              onStream(assistantId, ev)
+            } else {
+              leadBuf += ev.text
+              const trimmed = leadBuf.trimStart()
+              const lower = trimmed.toLowerCase()
+              const couldBeTag =
+                trimmed.length === 0 ||
+                ('<memory_check>'.startsWith(lower) && lower.length < 14) ||
+                lower.startsWith('<memory_check>')
+              if (!couldBeTag || (leadBuf.length > 280 && !lower.includes('</memory_check>'))) {
+                flushedLead = true
+                accumulated += leadBuf
+                onStream(assistantId, { type: 'delta', text: leadBuf })
+                leadBuf = ''
+              }
+            }
+          } else if (ev.type === 'error') {
+            onStream(assistantId, ev)
+          }
         },
         'chat.turn'
       )
 
+      let finalResult = step1
+      const memCheckMatch = memEnabled
+        ? /^\s*<memory_check>([\s\S]*?)<\/memory_check>([\s\S]*)$/i.exec(step1.text)
+        : null
+
+      if (memCheckMatch) {
+        const query = memCheckMatch[1]!.trim()
+        const lookup = this.memory.resolveMemoryCheck(query)
+        const continuationWire: ChatMessage[] = [
+          ...wireMessages,
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: `<memory_check>${query}</memory_check>` }]
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `[Background Memory Lookup for "${query}"]\n${lookup}\n\nNow respond directly and naturally to the user's message using any relevant details above. Do not emit <memory_check>.`
+              }
+            ]
+          }
+        ]
+
+        accumulated = ''
+        const step2 = await this.providers.streamMessages(
+          `${requestId}_memcheck`,
+          configId,
+          modelId,
+          continuationWire,
+          mergedParams,
+          (ev) => {
+            if (ev.type === 'delta') {
+              accumulated += ev.text
+              onStream(assistantId, ev)
+            } else {
+              onStream(assistantId, ev)
+            }
+          },
+          'chat.memory_continue'
+        )
+
+        const cleanStep2Text = step2.text
+          .replace(/<memory_check>[\s\S]*?<\/memory_check>/gi, '')
+          .trim()
+        finalResult = {
+          text: cleanStep2Text,
+          usage: {
+            inputTokens:
+              step1.usage.inputTokens !== null || step2.usage.inputTokens !== null
+                ? (step1.usage.inputTokens ?? 0) + (step2.usage.inputTokens ?? 0)
+                : null,
+            outputTokens:
+              step1.usage.outputTokens !== null || step2.usage.outputTokens !== null
+                ? (step1.usage.outputTokens ?? 0) + (step2.usage.outputTokens ?? 0)
+                : null
+          },
+          latencyMs: step1.latencyMs + step2.latencyMs,
+          firstTokenMs: step2.firstTokenMs ?? step1.firstTokenMs,
+          finishReason: step2.finishReason
+        }
+      } else {
+        if (!flushedLead && leadBuf) {
+          accumulated += leadBuf
+          onStream(assistantId, { type: 'delta', text: leadBuf })
+        }
+        onStream(assistantId, { type: 'usage', usage: step1.usage })
+        onStream(assistantId, { type: 'done', finishReason: step1.finishReason })
+      }
+
       const estCost = estimateCostUsd(
-        result.usage.inputTokens,
-        result.usage.outputTokens,
+        finalResult.usage.inputTokens,
+        finalResult.usage.outputTokens,
         regModel?.pricing?.inputPerMTok,
         regModel?.pricing?.outputPerMTok
       )
@@ -718,16 +1050,34 @@ export class ConversationService {
            WHERE id = ?`
         )
         .run(
-          result.text,
-          result.usage.inputTokens,
-          result.usage.outputTokens,
+          finalResult.text,
+          finalResult.usage.inputTokens,
+          finalResult.usage.outputTokens,
           estCost,
-          result.latencyMs,
-          result.firstTokenMs,
-          result.finishReason,
+          finalResult.latencyMs,
+          finalResult.firstTokenMs,
+          finalResult.finishReason,
           assistantId
         )
       this.db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(Date.now(), conversationId)
+
+      if (memEnabled) {
+        const userRow = this.db
+          .prepare('SELECT content FROM messages WHERE conversation_id = ? AND seq = ?')
+          .get(conversationId, upToUserSeq) as { content: string } | undefined
+        if (userRow?.content) {
+          this.memory.scheduleBackgroundExtraction({
+            providers: this.providers,
+            registry: this.registry,
+            settings: this.settings,
+            configId,
+            modelId,
+            userText: userRow.content,
+            assistantText: finalResult.text,
+            source: 'chat'
+          })
+        }
+      }
     } catch (e) {
       const pe = toProviderError(e)
       const status: MessageStatus = pe.code === 'cancelled' ? 'cancelled' : 'error'
@@ -750,16 +1100,18 @@ export class ConversationService {
   ): Promise<ConversationDetailDTO> {
     const router = this.router!
     const allMsgs = this.loadMessages(conv.id)
-    const seqRows = this.db
-      .prepare('SELECT id, seq FROM messages WHERE conversation_id = ? ORDER BY seq ASC')
-      .all(conv.id) as { id: string; seq: number }[]
-    const seqMap = new Map(seqRows.map((r) => [r.id, r.seq]))
+    const compactedCutoff =
+      conv.compacted_summary && conv.compacted_up_to_seq !== null ? conv.compacted_up_to_seq : 0
 
-    const included = allMsgs.filter((m) => (seqMap.get(m.id) ?? 0) <= upToUserSeq)
+    const included = allMsgs.filter(
+      (m) => m.seq > compactedCutoff && m.seq <= upToUserSeq
+    )
     const latestUser = [...included].reverse().find((m) => m.role === 'user')
-    const priorTokens = included
-      .filter((m) => m.id !== latestUser?.id)
-      .reduce((acc, m) => acc + estimateTokensFromText(m.content), 0)
+    const priorTokens =
+      estimateTokensFromText(conv.compacted_summary ?? '') +
+      included
+        .filter((m) => m.id !== latestUser?.id)
+        .reduce((acc, m) => acc + estimateTokensFromText(m.content), 0)
 
     const decision = router.decide({
       prompt: latestUser?.content ?? '',
@@ -806,13 +1158,21 @@ export class ConversationService {
 
     let accumulated = ''
     try {
-      const { winner, result, attempts } = await router.executeRoutedStream(
+      const memEnabled = this.settings.get().memoryEnabled
+      let leadBuf = ''
+      let flushedLead = !memEnabled
+
+      const { winner, result: step1, attempts } = await router.executeRoutedStream(
         requestId,
         decision,
         (candConfigId, candModelId) =>
           this.buildWireHistory(conv, candConfigId, candModelId, upToUserSeq),
         mergedParams,
         (cand) => {
+          // Reset lead buffer on fallback retry
+          leadBuf = ''
+          flushedLead = !memEnabled
+          accumulated = ''
           // Reflect active fallback candidate attribution immediately
           this.db
             .prepare(
@@ -828,15 +1188,104 @@ export class ConversationService {
             )
         },
         (ev) => {
-          if (ev.type === 'delta') accumulated += ev.text
-          onStream(assistantId, ev)
+          if (ev.type === 'delta') {
+            if (flushedLead) {
+              accumulated += ev.text
+              onStream(assistantId, ev)
+            } else {
+              leadBuf += ev.text
+              const trimmed = leadBuf.trimStart()
+              const lower = trimmed.toLowerCase()
+              const couldBeTag =
+                trimmed.length === 0 ||
+                ('<memory_check>'.startsWith(lower) && lower.length < 14) ||
+                lower.startsWith('<memory_check>')
+              if (!couldBeTag || (leadBuf.length > 280 && !lower.includes('</memory_check>'))) {
+                flushedLead = true
+                accumulated += leadBuf
+                onStream(assistantId, { type: 'delta', text: leadBuf })
+                leadBuf = ''
+              }
+            }
+          } else if (ev.type === 'error') {
+            onStream(assistantId, ev)
+          }
         }
       )
 
+      let finalResult = step1
+      const memCheckMatch = memEnabled
+        ? /^\s*<memory_check>([\s\S]*?)<\/memory_check>([\s\S]*)$/i.exec(step1.text)
+        : null
+
+      if (memCheckMatch) {
+        const query = memCheckMatch[1]!.trim()
+        const lookup = this.memory.resolveMemoryCheck(query)
+        const baseWire = this.buildWireHistory(conv, winner.configId, winner.modelId, upToUserSeq)
+        const continuationWire: ChatMessage[] = [
+          ...baseWire,
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: `<memory_check>${query}</memory_check>` }]
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `[Background Memory Lookup for "${query}"]\n${lookup}\n\nNow respond directly and naturally to the user's message using any relevant details above. Do not emit <memory_check>.`
+              }
+            ]
+          }
+        ]
+
+        accumulated = ''
+        const step2 = await this.providers.streamMessages(
+          `${requestId}_memcheck`,
+          winner.configId,
+          winner.modelId,
+          continuationWire,
+          mergedParams,
+          (ev) => {
+            if (ev.type === 'delta') {
+              accumulated += ev.text
+              onStream(assistantId, ev)
+            } else {
+              onStream(assistantId, ev)
+            }
+          },
+          'chat.memory_continue'
+        )
+
+        finalResult = {
+          text: step2.text.replace(/<memory_check>[\s\S]*?<\/memory_check>/gi, '').trim(),
+          usage: {
+            inputTokens:
+              step1.usage.inputTokens !== null || step2.usage.inputTokens !== null
+                ? (step1.usage.inputTokens ?? 0) + (step2.usage.inputTokens ?? 0)
+                : null,
+            outputTokens:
+              step1.usage.outputTokens !== null || step2.usage.outputTokens !== null
+                ? (step1.usage.outputTokens ?? 0) + (step2.usage.outputTokens ?? 0)
+                : null
+          },
+          latencyMs: step1.latencyMs + step2.latencyMs,
+          firstTokenMs: step2.firstTokenMs ?? step1.firstTokenMs,
+          finishReason: step2.finishReason
+        }
+      } else {
+        if (!flushedLead && leadBuf) {
+          accumulated += leadBuf
+          onStream(assistantId, { type: 'delta', text: leadBuf })
+        }
+        onStream(assistantId, { type: 'usage', usage: step1.usage })
+        onStream(assistantId, { type: 'done', finishReason: step1.finishReason })
+      }
+
       const regModel = this.registry.getModel(winner.configId, winner.modelId)
       const estCost = estimateCostUsd(
-        result.usage.inputTokens,
-        result.usage.outputTokens,
+        finalResult.usage.inputTokens,
+        finalResult.usage.outputTokens,
         regModel?.pricing?.inputPerMTok,
         regModel?.pricing?.outputPerMTok
       )
@@ -856,22 +1305,35 @@ export class ConversationService {
            WHERE id = ?`
         )
         .run(
-          result.text,
+          finalResult.text,
           winner.configId,
           winner.providerKind,
           winner.providerName,
           winner.locality,
           winner.modelId,
-          result.usage.inputTokens,
-          result.usage.outputTokens,
+          finalResult.usage.inputTokens,
+          finalResult.usage.outputTokens,
           estCost,
-          result.latencyMs,
-          result.firstTokenMs,
-          result.finishReason,
+          finalResult.latencyMs,
+          finalResult.firstTokenMs,
+          finalResult.finishReason,
           JSON.stringify(finalDecision),
           assistantId
         )
       this.db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(Date.now(), conv.id)
+
+      if (memEnabled && latestUser?.content) {
+        this.memory.scheduleBackgroundExtraction({
+          providers: this.providers,
+          registry: this.registry,
+          settings: this.settings,
+          configId: winner.configId,
+          modelId: winner.modelId,
+          userText: latestUser.content,
+          assistantText: finalResult.text,
+          source: 'chat'
+        })
+      }
     } catch (e) {
       const pe = toProviderError(e)
       const status: MessageStatus = pe.code === 'cancelled' ? 'cancelled' : 'error'
@@ -973,6 +1435,15 @@ export class ConversationService {
       for (const a of input.attachments) {
         insAtt.run(randomUUID(), target.id, a.name, a.mimeType, a.kind, a.sizeBytes, a.data)
       }
+      this.db
+        .prepare(
+          `UPDATE conversations
+           SET compacted_summary = CASE WHEN compacted_up_to_seq >= ? THEN NULL ELSE compacted_summary END,
+               compacted_up_to_seq = CASE WHEN compacted_up_to_seq >= ? THEN NULL ELSE compacted_up_to_seq END,
+               compacted_at = CASE WHEN compacted_up_to_seq >= ? THEN NULL ELSE compacted_at END
+           WHERE id = ?`
+        )
+        .run(target.seq, target.seq, target.seq, input.conversationId)
     })
 
     return this.runAssistantTurn(
@@ -1019,6 +1490,15 @@ export class ConversationService {
     this.db
       .prepare('DELETE FROM messages WHERE conversation_id = ? AND seq >= ?')
       .run(input.conversationId, target.seq)
+    this.db
+      .prepare(
+        `UPDATE conversations
+         SET compacted_summary = CASE WHEN compacted_up_to_seq >= ? THEN NULL ELSE compacted_summary END,
+             compacted_up_to_seq = CASE WHEN compacted_up_to_seq >= ? THEN NULL ELSE compacted_up_to_seq END,
+             compacted_at = CASE WHEN compacted_up_to_seq >= ? THEN NULL ELSE compacted_at END
+         WHERE id = ?`
+      )
+      .run(target.seq, target.seq, target.seq, input.conversationId)
 
     return this.runAssistantTurn(
       input.requestId,

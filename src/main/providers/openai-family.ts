@@ -88,6 +88,8 @@ export class OpenRouterAdapter extends OpenAICompatibleAdapter {
     const params = m.supported_parameters
     const prompt = perMTok(m.pricing?.prompt)
     const completion = perMTok(m.pricing?.completion)
+    const isFree =
+      (prompt === 0 && completion === 0) || m.id.toLowerCase().endsWith(':free') || m.id.toLowerCase() === 'openrouter/free'
     return baseModel(ctx, m.id, {
       displayName: m.name ?? m.id,
       description: m.description ?? null,
@@ -104,7 +106,7 @@ export class OpenRouterAdapter extends OpenAICompatibleAdapter {
       inputModalities: inputs,
       outputModalities: outputs,
       pricing: prompt !== null || completion !== null ? { inputPerMTok: prompt, outputPerMTok: completion, source: 'provider-api' } : null,
-      details: { vendor: m.id.split('/')[0] ?? null }
+      details: { vendor: m.id.split('/')[0] ?? null, free: isFree }
     })
   }
 }

@@ -136,7 +136,7 @@ function ArenaTab() {
     }[] = []
     const seen = new Set<string>()
     for (const m of registryModels) {
-      if (!m.providerEnabled || m.type === 'embedding' || m.type === 'image') continue
+      if (m.hidden || !m.providerEnabled || m.type === 'embedding' || m.type === 'image') continue
       const key = `${m.configId}::${m.modelId}`
       seen.add(key)
       out.push({
@@ -875,7 +875,7 @@ function RouterStudioTab() {
   const modelsForRuleProvider = useMemo(
     () =>
       registryModels.filter(
-        (m) => m.configId === ruleDraft.targetConfigId && m.type !== 'embedding'
+        (m) => !m.hidden && m.configId === ruleDraft.targetConfigId && m.type !== 'embedding'
       ),
     [registryModels, ruleDraft.targetConfigId]
   )
@@ -919,6 +919,7 @@ function RouterStudioTab() {
                 className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 text-xs text-[var(--fg-primary)]"
               >
                 <option value="balanced">Balanced (capability + speed + cost)</option>
+                <option value="free-only">Free &amp; Local ($0) Only</option>
                 <option value="prefer-local">Prefer Local Hardware</option>
                 <option value="local-only">Strict Local-Only</option>
                 <option value="prefer-cloud">Prefer Cloud Frontier APIs</option>
