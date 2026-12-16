@@ -35,7 +35,6 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MarkdownMessage } from '../components/MarkdownMessage'
-import { ModelSelector } from '../components/ModelSelector'
 import { WorkspaceFileMapModal } from '../components/WorkspaceFileMapModal'
 import {
   Badge,
@@ -679,18 +678,6 @@ export function ChatView() {
                 <Mic className="h-3.75 w-3.75" />
               )}
             </IconButton>
-
-            {/* Inline Searchable Model Selector */}
-            <ModelSelector
-              value={chatTarget}
-              onChange={setChatTarget}
-              providers={providers}
-              registryModels={registryModels}
-              autoSubLabel={settings.routerLocalityPreference}
-              onOpenModelsWorkspace={() => setSection('models')}
-              compact
-              align="left"
-            />
 
             {/* System Prompt Quick Selector */}
             <div className="relative">

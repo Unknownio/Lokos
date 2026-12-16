@@ -184,7 +184,10 @@ export class ComparisonService {
     }
 
     const messages: ChatMessage[] = []
-    const sysSections: string[] = []
+    const sysSections: string[] = [
+      '## Task Completion Protocol',
+      'Continue working until the user\'s task is fully completed. Do not stop after analysis, planning, or describing a proposed fix. When tools or workspace access are available, use them to implement, test, and verify the solution. If a tool or verification step fails, resolve the issue or explain the specific remaining blocker before concluding.'
+    ]
     const appSettings = this.settings?.get()
     if (appSettings?.globalSystemPromptEnabled && appSettings.globalSystemPrompt.trim()) {
       sysSections.push(appSettings.globalSystemPrompt.trim())

@@ -1642,7 +1642,10 @@ export class AgentService {
     currentPrompt = ''
   ): string {
     const s = this.settings.get()
-    const parts: string[] = []
+    const parts: string[] = [
+      '## Task Completion Protocol',
+      'Continue working until the user\'s task is fully completed. Do not stop after analysis, planning, or describing a proposed fix. When tools or workspace access are available, use them to implement, test, and verify the solution. If a tool or verification step fails, resolve the issue or explain the specific remaining blocker before concluding.'
+    ]
 
     if (s.globalSystemPromptEnabled && s.globalSystemPrompt.trim()) {
       parts.push(s.globalSystemPrompt.trim())
