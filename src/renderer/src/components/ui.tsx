@@ -1,11 +1,13 @@
 import type { ProviderKind } from '@shared/types'
 import clsx from 'clsx'
-import type {
-  ButtonHTMLAttributes,
-  InputHTMLAttributes,
-  ReactNode,
-  SelectHTMLAttributes,
-  TextareaHTMLAttributes
+import {
+  useEffect,
+  useState,
+  type ButtonHTMLAttributes,
+  type InputHTMLAttributes,
+  type ReactNode,
+  type SelectHTMLAttributes,
+  type TextareaHTMLAttributes
 } from 'react'
 
 /* ============================ Status & Badges ============================ */
@@ -385,4 +387,33 @@ export function formatRelativeTime(ts: number | null): string {
   const hr = Math.round(min / 60)
   if (hr < 24) return `${hr}h`
   return new Date(ts).toISOString().slice(0, 10)
+}
+
+export function formatElapsedTime(ts: number | null): string {
+  if (!ts) return ''
+  const sec = Math.max(0, Math.round((Date.now() - ts) / 1000))
+  if (sec < 5) return 'just now'
+  if (sec < 60) return `${sec}s ago`
+  const min = Math.floor(sec / 60)
+  if (min < 60) return `${min}m ago`
+  const hr = Math.floor(min / 60)
+  if (hr < 24) return `${hr}h ago`
+  const days = Math.floor(hr / 24)
+  if (days < 14) return `${days}d ago`
+  return new Date(ts).toISOString().slice(0, 10)
+}
+
+export function RelativeAge({ timestamp }: { timestamp: number | null }) {
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    if (!timestamp) return
+    const id = setInterval(() => setTick((t) => t + 1), 15_000)
+    return () => clearInterval(id)
+  }, [timestamp])
+  if (!timestamp) return null
+  return (
+    <span title={new Date(timestamp).toLocaleString()}>
+      {formatElapsedTime(timestamp)}
+    </span>
+  )
 }

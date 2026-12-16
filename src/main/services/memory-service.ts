@@ -442,6 +442,9 @@ export class MemoryService {
             (m) =>
               m.providerEnabled &&
               m.type !== 'embedding' &&
+              m.type !== 'image' &&
+              m.type !== 'audio' &&
+              m.type !== 'other' &&
               !m.hidden &&
               m.isFree &&
               (!requireLocal || m.locality === 'local')

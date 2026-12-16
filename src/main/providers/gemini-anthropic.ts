@@ -204,7 +204,8 @@ export class GeminiAdapter implements ProviderAdapter {
       }
       const cand = chunk.candidates?.[0]
       for (const part of cand?.content?.parts ?? []) {
-        if (part.text && !part.thought) yield { type: 'delta', text: part.text }
+        if (part.text && part.thought) yield { type: 'thinking', text: part.text }
+        else if (part.text) yield { type: 'delta', text: part.text }
       }
       if (cand?.finishReason) finish = cand.finishReason
       if (chunk.usageMetadata) usage = chunk.usageMetadata
@@ -337,7 +338,11 @@ export class AnthropicAdapter implements ProviderAdapter {
           outputTokens = num(ev.message?.usage?.output_tokens)
           break
         case 'content_block_delta':
-          if (ev.delta?.type === 'text_delta' && ev.delta.text) yield { type: 'delta', text: ev.delta.text }
+          if (ev.delta?.type === 'thinking_delta' && ev.delta.thinking) {
+            yield { type: 'thinking', text: ev.delta.thinking }
+          } else if (ev.delta?.type === 'text_delta' && ev.delta.text) {
+            yield { type: 'delta', text: ev.delta.text }
+          }
           break
         case 'message_delta':
           if (ev.delta?.stop_reason) finish = ev.delta.stop_reason

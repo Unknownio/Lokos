@@ -5,6 +5,7 @@ import type {
   AgentInput,
   AgentRunDetailDTO,
   AgentRunSummaryDTO,
+  AgentRunUpdatePatch,
   AgentStreamPayload,
   AgentToolDescriptor,
   AgentToolTraceDTO,
@@ -44,6 +45,11 @@ import type {
   UpdateStatusDTO
 } from '@shared/types'
 import { ipcInvoke } from '../lib/ipc-client'
+import {
+  beginStreamingSpeech,
+  getActiveStreamingSpeech,
+  setStreamingSpeechSourceId
+} from '../lib/voice'
 
 export type NavSection =
   | 'dashboard'
@@ -319,8 +325,11 @@ interface AppState {
   deleteAgent: (id: string) => Promise<void>
   attachFolderToAgent: (agentId: string, explicitPath?: string) => Promise<string | null>
   removeFolderFromAgent: (agentId: string, folderPath: string) => Promise<void>
+  attachFolderToChat: (explicitPath?: string) => Promise<string | null>
+  removeFolderFromChat: (folderPath: string) => Promise<void>
   openFolderInCodingAgent: (explicitPath?: string) => Promise<void>
   startAgentRun: (agentId?: string) => Promise<AgentRunDetailDTO | null>
+  updateAgentRun: (runId: string, patch: AgentRunUpdatePatch) => Promise<AgentRunDetailDTO | null>
   openAgentRun: (runId: string) => Promise<AgentRunDetailDTO>
   deleteAgentRun: (runId: string) => Promise<void>
   compactAgentRun: (runId: string) => Promise<void>
@@ -334,15 +343,21 @@ interface AppState {
     overrideConfigId?: string | null
     overrideModelId?: string | null
     escalationContext?: string | null
+    replaceFromTurnId?: string | null
+    liveSpeakOverride?: boolean
   }) => Promise<string | null>
   cancelAgentTurn: () => Promise<void>
   resolveAgentApproval: (decision: 'approve-once' | 'approve-session' | 'deny') => Promise<void>
 }
 
-function applyThemeToDom(theme: AppSettings['theme']): void {
+function applyAppearanceToDom(
+  theme: AppSettings['theme'],
+  fontSize: AppSettings['fontSize'] = 'normal'
+): void {
   const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
   const dark = theme === 'dark' || (theme === 'system' && prefersDark)
   document.documentElement.classList.toggle('dark', dark)
+  document.documentElement.dataset.fontSize = fontSize || 'normal'
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -353,6 +368,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   security: null,
   settings: {
     theme: 'dark',
+    fontSize: 'normal',
     localOnlyMode: false,
     allowLanEndpoints: true,
     defaultConfigId: null,
@@ -371,8 +387,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     routerMaxLatencyMs: null,
     checkUpdatesOnStartup: true,
     autoCompactThresholdTokens: 24000,
-    ttsVoiceId: 'neural:en-US-AvaMultilingualNeural',
-    ttsRate: 1.0
+    ttsVoiceId: 'auto',
+    ttsRate: 1.0,
+    sttProviderId: 'auto',
+    chatAutoSpeak: false,
+    thinkingTimeoutSec: null
   },
   providers: [],
   modelsByConfig: {},
@@ -543,7 +562,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         ipcInvoke('agents:list'),
         ipcInvoke('voice:voices')
       ])
-      applyThemeToDom(settings.theme)
+      applyAppearanceToDom(settings.theme, settings.fontSize)
       const cachedEntries = await Promise.all(
         providers.map(
           async (p) => [p.id, await ipcInvoke('providers:models', { id: p.id, refresh: false })] as const
@@ -569,7 +588,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       // Compute initial chatTarget from activeConversation, global default, favorite, or enabled provider
       const chatEligible = registryModels.filter(
-        (m) => !m.hidden && m.providerEnabled && m.type !== 'embedding' && m.type !== 'image'
+        (m) =>
+          !m.hidden &&
+          m.providerEnabled &&
+          m.type !== 'embedding' &&
+          m.type !== 'image' &&
+          m.type !== 'audio' &&
+          m.type !== 'other'
       )
       let chatTarget = { configId: '', modelId: '' }
       if (activeConversation?.modelId === 'auto') {
@@ -662,11 +687,18 @@ export const useAppStore = create<AppState>((set, get) => ({
                 m.configId === cur.configId &&
                 m.providerEnabled &&
                 m.type !== 'embedding' &&
-                m.type !== 'image'
+                m.type !== 'image' &&
+                m.type !== 'audio' &&
+                m.type !== 'other'
             )
             const visibleAny = registryModels.find(
               (m) =>
-                !m.hidden && m.providerEnabled && m.type !== 'embedding' && m.type !== 'image'
+                !m.hidden &&
+                m.providerEnabled &&
+                m.type !== 'embedding' &&
+                m.type !== 'image' &&
+                m.type !== 'audio' &&
+                m.type !== 'other'
             )
             const fallback = visibleOnSame ?? visibleAny
             if (fallback) {
@@ -686,7 +718,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async updateSettings(patch) {
     const settings = await ipcInvoke('settings:update', patch)
-    applyThemeToDom(settings.theme)
+    applyAppearanceToDom(settings.theme, settings.fontSize)
     set({ settings })
     if (patch.localOnlyMode !== undefined) {
       void get().reloadTtsVoices()
@@ -954,27 +986,46 @@ export const useAppStore = create<AppState>((set, get) => ({
   /* --------------------------- Streaming Chat --------------------------- */
 
   handleStreamEvent({ requestId, conversationId, assistantMessageId, event }) {
+    let nextText: string | null = null
     set((st) => {
       const current = st.activeStreams[conversationId]
       if (!current || current.requestId !== requestId) return st
       if (event.type === 'delta') {
+        nextText = current.text + event.text
         return {
           activeStreams: {
             ...st.activeStreams,
             [conversationId]: {
               ...current,
               assistantMessageId,
-              text: current.text + event.text
+              text: nextText
             }
           }
         }
       }
       return st
     })
+    if (nextText !== null) {
+      const liveSpeech = getActiveStreamingSpeech(requestId)
+      if (liveSpeech) {
+        if (assistantMessageId) setStreamingSpeechSourceId(requestId, assistantMessageId)
+        liveSpeech.update(nextText)
+      }
+    }
   },
 
   async sendChatMessage(input) {
     const requestId = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const curSettings = get().settings
+    const liveSpeech = curSettings.chatAutoSpeak
+      ? beginStreamingSpeech({
+          key: requestId,
+          sourceId: requestId,
+          voiceId: curSettings.ttsVoiceId || 'auto',
+          rate: curSettings.ttsRate ?? 1.0,
+          onError: (msg) => get().pushToast('error', msg)
+        })
+      : null
     set((st) => ({
       activeStreams: {
         ...st.activeStreams,
@@ -1037,9 +1088,20 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeConversation:
           st.activeConversation?.id === input.conversationId ? detail : st.activeConversation
       }))
+      const activeSpeech = liveSpeech ?? getActiveStreamingSpeech(requestId)
+      if (activeSpeech) {
+        const lastAssistant = [...detail.messages].reverse().find((m) => m.role === 'assistant')
+        if (lastAssistant) {
+          setStreamingSpeechSourceId(requestId, lastAssistant.id)
+          activeSpeech.finish(lastAssistant.content)
+        } else {
+          activeSpeech.finish()
+        }
+      }
       void get().reloadActivity()
     } catch (e) {
       get().pushToast('error', (e as Error).message)
+      getActiveStreamingSpeech(requestId)?.cancel()
       const detail = await ipcInvoke('conversations:get', { id: input.conversationId }).catch(
         () => null
       )
@@ -1062,6 +1124,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async editChatMessage(input) {
     const requestId = `edit_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const curSettings = get().settings
+    const liveSpeech = curSettings.chatAutoSpeak
+      ? beginStreamingSpeech({
+          key: requestId,
+          sourceId: requestId,
+          voiceId: curSettings.ttsVoiceId || 'auto',
+          rate: curSettings.ttsRate ?? 1.0,
+          onError: (msg) => get().pushToast('error', msg)
+        })
+      : null
     set((st) => ({
       activeStreams: {
         ...st.activeStreams,
@@ -1083,9 +1155,20 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeConversation:
           st.activeConversation?.id === input.conversationId ? detail : st.activeConversation
       }))
+      const activeSpeech = liveSpeech ?? getActiveStreamingSpeech(requestId)
+      if (activeSpeech) {
+        const lastAssistant = [...detail.messages].reverse().find((m) => m.role === 'assistant')
+        if (lastAssistant) {
+          setStreamingSpeechSourceId(requestId, lastAssistant.id)
+          activeSpeech.finish(lastAssistant.content)
+        } else {
+          activeSpeech.finish()
+        }
+      }
       void get().reloadActivity()
     } catch (e) {
       get().pushToast('error', (e as Error).message)
+      getActiveStreamingSpeech(requestId)?.cancel()
       const detail = await ipcInvoke('conversations:get', { id: input.conversationId }).catch(
         () => null
       )
@@ -1101,6 +1184,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async regenerateChatTurn(input) {
     const requestId = `regen_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const curSettings = get().settings
+    const liveSpeech = curSettings.chatAutoSpeak
+      ? beginStreamingSpeech({
+          key: requestId,
+          sourceId: requestId,
+          voiceId: curSettings.ttsVoiceId || 'auto',
+          rate: curSettings.ttsRate ?? 1.0,
+          onError: (msg) => get().pushToast('error', msg)
+        })
+      : null
     set((st) => ({
       activeStreams: {
         ...st.activeStreams,
@@ -1122,9 +1215,20 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeConversation:
           st.activeConversation?.id === input.conversationId ? detail : st.activeConversation
       }))
+      const activeSpeech = liveSpeech ?? getActiveStreamingSpeech(requestId)
+      if (activeSpeech) {
+        const lastAssistant = [...detail.messages].reverse().find((m) => m.role === 'assistant')
+        if (lastAssistant) {
+          setStreamingSpeechSourceId(requestId, lastAssistant.id)
+          activeSpeech.finish(lastAssistant.content)
+        } else {
+          activeSpeech.finish()
+        }
+      }
       void get().reloadActivity()
     } catch (e) {
       get().pushToast('error', (e as Error).message)
+      getActiveStreamingSpeech(requestId)?.cancel()
       const detail = await ipcInvoke('conversations:get', { id: input.conversationId }).catch(
         () => null
       )
@@ -1141,6 +1245,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   async cancelChatStream(conversationId) {
     const active = get().activeStreams[conversationId]
     if (!active) return
+    getActiveStreamingSpeech(active.requestId)?.cancel()
     await ipcInvoke('chat:cancel', { requestId: active.requestId })
   },
 
@@ -1385,46 +1490,74 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!ag) return null
     const picked = explicitPath ?? (await ipcInvoke('agents:pickFolder'))
     if (!picked) return null
-    const nextFolders = Array.from(new Set([...ag.workspaceFolders, picked]))
-    await get().updateAgent(ag.id, {
-      name: ag.name,
-      description: ag.description,
-      rolePrompt: ag.rolePrompt,
-      configId: ag.configId,
-      modelId: ag.modelId,
-      workspaceFolders: nextFolders,
-      enabledTools: ag.enabledTools,
-      approvalMode: ag.approvalMode,
-      maxSteps: ag.maxSteps,
-      voiceAutoSpeak: ag.voiceAutoSpeak,
-      screenWatchEnabled: ag.screenWatchEnabled,
-      screenSourceId: ag.screenSourceId,
-      useFreeFileMap: ag.useFreeFileMap,
-      promptCloudEscalation: ag.promptCloudEscalation
-    })
-    get().pushToast('ok', `Attached folder “${picked}”`)
+
+    let run = get().activeAgentRun
+    if (!run || run.agentId !== agentId) {
+      run = await ipcInvoke('agents:runs:create', {
+        agentId,
+        workspaceFolders: [picked]
+      })
+    } else {
+      const nextFolders = Array.from(new Set([...(run.workspaceFolders ?? []), picked]))
+      run = await ipcInvoke('agents:runs:update', {
+        id: run.id,
+        patch: { workspaceFolders: nextFolders }
+      })
+    }
+    const agentRuns = await ipcInvoke('agents:runs:list', { agentId })
+    set({ activeAgentRun: run, agentRuns })
+    get().pushToast('ok', `Attached folder “${picked}” to this session`)
     return picked
   },
 
   async removeFolderFromAgent(agentId, folderPath) {
-    const ag = get().agents.find((a) => a.id === agentId)
-    if (!ag) return
-    await get().updateAgent(ag.id, {
-      name: ag.name,
-      description: ag.description,
-      rolePrompt: ag.rolePrompt,
-      configId: ag.configId,
-      modelId: ag.modelId,
-      workspaceFolders: ag.workspaceFolders.filter((f) => f !== folderPath),
-      enabledTools: ag.enabledTools,
-      approvalMode: ag.approvalMode,
-      maxSteps: ag.maxSteps,
-      voiceAutoSpeak: ag.voiceAutoSpeak,
-      screenWatchEnabled: ag.screenWatchEnabled,
-      screenSourceId: ag.screenSourceId,
-      useFreeFileMap: ag.useFreeFileMap,
-      promptCloudEscalation: ag.promptCloudEscalation
+    const run = get().activeAgentRun
+    if (!run || run.agentId !== agentId) return
+    const nextFolders = (run.workspaceFolders ?? []).filter((f) => f !== folderPath)
+    const updated = await ipcInvoke('agents:runs:update', {
+      id: run.id,
+      patch: { workspaceFolders: nextFolders }
     })
+    const agentRuns = await ipcInvoke('agents:runs:list', { agentId })
+    set({ activeAgentRun: updated, agentRuns })
+  },
+
+  async attachFolderToChat(explicitPath) {
+    const picked = explicitPath ?? (await ipcInvoke('agents:pickFolder'))
+    if (!picked) return null
+    let conv = get().activeConversation
+    const target = get().chatTarget
+    if (!conv) {
+      conv = await ipcInvoke('conversations:create', {
+        configId: target.configId || null,
+        modelId: target.modelId || null,
+        workspaceFolders: [picked]
+      })
+    } else {
+      const nextFolders = Array.from(new Set([...(conv.workspaceFolders ?? []), picked]))
+      await ipcInvoke('conversations:update', {
+        id: conv.id,
+        patch: { workspaceFolders: nextFolders }
+      })
+      conv = await ipcInvoke('conversations:get', { id: conv.id })
+    }
+    const conversations = await ipcInvoke('conversations:list', {})
+    set({ activeConversation: conv, conversations })
+    get().pushToast('ok', `Attached folder “${picked}” to this chat`)
+    return picked
+  },
+
+  async removeFolderFromChat(folderPath) {
+    const conv = get().activeConversation
+    if (!conv) return
+    const nextFolders = (conv.workspaceFolders ?? []).filter((f) => f !== folderPath)
+    await ipcInvoke('conversations:update', {
+      id: conv.id,
+      patch: { workspaceFolders: nextFolders }
+    })
+    const refreshed = await ipcInvoke('conversations:get', { id: conv.id })
+    const conversations = await ipcInvoke('conversations:list', {})
+    set({ activeConversation: refreshed, conversations })
   },
 
   async openFolderInCodingAgent(explicitPath) {
@@ -1433,11 +1566,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().agents.find((a) => a.enabledTools.includes('read_workspace_file')) ??
       get().agents[0]
     if (!coder) return
-    const attached = await get().attachFolderToAgent(coder.id, explicitPath)
-    if (!attached) return
+    const picked = explicitPath ?? (await ipcInvoke('agents:pickFolder'))
+    if (!picked) return
     await get().selectAgent(coder.id)
+    const created = await ipcInvoke('agents:runs:create', {
+      agentId: coder.id,
+      workspaceFolders: [picked]
+    })
+    const agentRuns = await ipcInvoke('agents:runs:list', { agentId: coder.id })
     window.location.hash = 'agents'
-    set({ section: 'agents' })
+    set({ section: 'agents', activeAgentRun: created, agentRuns })
+    get().pushToast('ok', `Started isolated coding session for “${picked}”`)
   },
 
   async startAgentRun(agentId) {
@@ -1447,6 +1586,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     const agentRuns = await ipcInvoke('agents:runs:list', { agentId: id })
     set({ agentRuns, activeAgentRun: created, pendingCloudEscalation: null })
     return created
+  },
+
+  async updateAgentRun(runId, patch) {
+    const updated = await ipcInvoke('agents:runs:update', { id: runId, patch })
+    const agentId = get().selectedAgentId
+    const agentRuns = agentId ? await ipcInvoke('agents:runs:list', { agentId }) : get().agentRuns
+    set((st) => ({
+      agentRuns,
+      activeAgentRun: st.activeAgentRun?.id === runId ? updated : st.activeAgentRun
+    }))
+    return updated
   },
 
   async openAgentRun(runId) {
@@ -1510,18 +1660,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   handleAgentStream(payload) {
+    let nextText: string | null = null
     set((st) => {
       const cur = st.activeAgentStream
       if (!cur || cur.runRequestId !== payload.runRequestId) return st
 
       if (payload.kind === 'delta' && payload.text) {
+        nextText = cur.text + payload.text
         return {
-          activeAgentStream: { ...cur, text: cur.text + payload.text }
+          activeAgentStream: { ...cur, text: nextText }
         }
       }
       if (payload.kind === 'step-reset-delta') {
+        nextText = payload.text ? `${payload.text}\n\n` : ''
         return {
-          activeAgentStream: { ...cur, text: payload.text ? `${payload.text}\n\n` : '' }
+          activeAgentStream: { ...cur, text: nextText }
         }
       }
       if (payload.kind === 'screen-frame' && payload.screenFrame) {
@@ -1556,6 +1709,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       return st
     })
+    if (nextText !== null) {
+      getActiveStreamingSpeech(payload.runRequestId)?.update(nextText)
+    }
   },
 
   async executeAgentTurn(input) {
@@ -1568,8 +1724,36 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (!run) return null
 
+    if (input.replaceFromTurnId) {
+      const targetTurn = run.turns.find((t) => t.id === input.replaceFromTurnId)
+      if (targetTurn) {
+        const precedingUser = [...run.turns]
+          .filter((t) => t.role === 'user' && t.seq < targetTurn.seq)
+          .sort((a, b) => b.seq - a.seq)[0]
+        if (precedingUser) {
+          run = {
+            ...run,
+            turns: run.turns.filter((t) => t.seq < precedingUser.seq)
+          }
+        }
+      }
+    }
+
     const runRequestId = `agrun_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const activeAgentObj = get().agents.find((a) => a.id === agentId)
+    const curSettings = get().settings
+    const shouldLiveSpeak = Boolean(input.liveSpeakOverride || activeAgentObj?.voiceAutoSpeak)
+    const liveSpeech = shouldLiveSpeak
+      ? beginStreamingSpeech({
+          key: runRequestId,
+          sourceId: 'live_agent',
+          voiceId: curSettings.ttsVoiceId || 'auto',
+          rate: curSettings.ttsRate ?? 1.0,
+          onError: (msg) => get().pushToast('error', msg)
+        })
+      : null
     set({
+      activeAgentRun: run,
       activeAgentStream: {
         runRequestId,
         runId: run.id,
@@ -1592,7 +1776,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         screenSourceId: input.screenSourceId,
         overrideConfigId: input.overrideConfigId,
         overrideModelId: input.overrideModelId,
-        escalationContext: input.escalationContext
+        escalationContext: input.escalationContext,
+        replaceFromTurnId: input.replaceFromTurnId ?? null
       })
       const agentRuns = await ipcInvoke('agents:runs:list', { agentId })
       set({
@@ -1605,9 +1790,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       const lastAssistant = [...updatedRun.turns]
         .reverse()
         .find((t) => t.role === 'assistant' && t.status === 'complete')
+      const activeSpeech = liveSpeech ?? getActiveStreamingSpeech(runRequestId)
+      if (activeSpeech) {
+        if (lastAssistant) {
+          setStreamingSpeechSourceId(runRequestId, lastAssistant.id)
+          activeSpeech.finish(lastAssistant.content)
+        } else {
+          activeSpeech.finish()
+        }
+      }
       return lastAssistant?.content ?? null
     } catch (e) {
       get().pushToast('error', (e as Error).message)
+      getActiveStreamingSpeech(runRequestId)?.cancel()
       const refreshed = await ipcInvoke('agents:runs:get', { id: run.id }).catch(() => null)
       set({
         activeAgentRun: refreshed ?? get().activeAgentRun,
@@ -1621,6 +1816,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   async cancelAgentTurn() {
     const cur = get().activeAgentStream
     if (!cur) return
+    getActiveStreamingSpeech(cur.runRequestId)?.cancel()
     await ipcInvoke('agents:cancel', { runRequestId: cur.runRequestId })
   },
 

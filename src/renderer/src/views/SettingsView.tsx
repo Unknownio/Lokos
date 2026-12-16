@@ -66,13 +66,13 @@ const CATEGORIES: {
     id: 'appearance',
     label: 'Appearance',
     icon: Palette,
-    keywords: 'theme dark light system sidebar context panel shortcuts appearance'
+    keywords: 'theme dark light system font size small normal big large text sidebar context panel shortcuts appearance'
   },
   {
     id: 'ai',
     label: 'AI',
     icon: Cpu,
-    keywords: 'temperature top p max output tokens global system prompt router fallback cost latency memory compact voice speech tts human neural'
+    keywords: 'temperature top p max output tokens global system prompt router fallback memory compact voice speech tts stt kokoro speaches whisper transcribe human neural thinking reasoning wait limit timeout'
   },
   {
     id: 'providers',
@@ -171,6 +171,10 @@ export function SettingsView() {
     }
   }, [])
 
+  const kokoroVoices = useMemo(
+    () => ttsVoices.filter((v) => v.engine === 'kokoro'),
+    [ttsVoices]
+  )
   const neuralVoices = useMemo(
     () => ttsVoices.filter((v) => v.engine === 'neural'),
     [ttsVoices]
@@ -178,6 +182,29 @@ export function SettingsView() {
   const studioVoices = useMemo(
     () => ttsVoices.filter((v) => v.engine === 'openai'),
     [ttsVoices]
+  )
+  const sttEligibleProviders = useMemo(
+    () =>
+      providers.filter((p) => {
+        if (!p.enabled) return false
+        if (
+          p.kind !== 'gemini' &&
+          p.kind !== 'openai' &&
+          p.kind !== 'openai-compatible' &&
+          p.kind !== 'openrouter'
+        ) {
+          return false
+        }
+        if (p.kind === 'openai-compatible' && p.params.sttEnabled !== true) {
+          const sig = `${p.name} ${p.baseUrl}`
+          const isTtsOnly =
+            /kokoro|piper|openedai-speech|\btts\b/i.test(sig) &&
+            !/whisper|speaches|stt|transcri/i.test(sig)
+          if (isTtsOnly) return false
+        }
+        return true
+      }),
+    [providers]
   )
 
   // Editable numeric/text drafts
@@ -191,17 +218,30 @@ export function SettingsView() {
     settings.defaultMaxOutputTokens !== null ? String(settings.defaultMaxOutputTokens) : ''
   )
   const [globalPrompt, setGlobalPrompt] = useState(settings.globalSystemPrompt)
-  const [maxCost, setMaxCost] = useState(
-    settings.routerMaxCostUsd !== null ? String(settings.routerMaxCostUsd) : ''
-  )
-  const [maxLatency, setMaxLatency] = useState(
-    settings.routerMaxLatencyMs !== null ? String(settings.routerMaxLatencyMs) : ''
-  )
   const [autoCompactTokens, setAutoCompactTokens] = useState(
     settings.autoCompactThresholdTokens !== null
       ? String(settings.autoCompactThresholdTokens)
       : ''
   )
+  const [thinkingSecDraft, setThinkingSecDraft] = useState(
+    settings.thinkingTimeoutSec !== null ? String(settings.thinkingTimeoutSec) : ''
+  )
+  const [customThinkingMode, setCustomThinkingMode] = useState(
+    () =>
+      settings.thinkingTimeoutSec !== null &&
+      ![15, 30, 45, 60, 120, 180, 300].includes(settings.thinkingTimeoutSec)
+  )
+
+  useEffect(() => {
+    setThinkingSecDraft(
+      settings.thinkingTimeoutSec !== null ? String(settings.thinkingTimeoutSec) : ''
+    )
+    if (settings.thinkingTimeoutSec === null) {
+      setCustomThinkingMode(false)
+    } else if (![15, 30, 45, 60, 120, 180, 300].includes(settings.thinkingTimeoutSec)) {
+      setCustomThinkingMode(true)
+    }
+  }, [settings.thinkingTimeoutSec])
   const [retries, setRetries] = useState(String(settings.routerMaxRetries))
   const [retryDelay, setRetryDelay] = useState(String(settings.routerRetryDelayMs))
 
@@ -224,6 +264,8 @@ export function SettingsView() {
           m.providerEnabled &&
           m.type !== 'embedding' &&
           m.type !== 'image' &&
+          m.type !== 'audio' &&
+          m.type !== 'other' &&
           (!m.hidden ||
             (settings.defaultConfigId === m.configId && settings.defaultModelId === m.modelId))
       ),
@@ -245,20 +287,16 @@ export function SettingsView() {
           ? Math.max(1, Math.round(Number(maxTok)))
           : null,
       globalSystemPrompt: globalPrompt,
-      routerMaxCostUsd:
-        maxCost.trim() !== '' && Number.isFinite(Number(maxCost))
-          ? Math.max(0, Number(maxCost))
-          : null,
-      routerMaxLatencyMs:
-        maxLatency.trim() !== '' && Number.isFinite(Number(maxLatency))
-          ? Math.max(500, Math.round(Number(maxLatency)))
-          : null,
       autoCompactThresholdTokens:
         autoCompactTokens.trim() !== '' && Number.isFinite(Number(autoCompactTokens))
           ? Math.max(2000, Math.round(Number(autoCompactTokens)))
+          : null,
+      thinkingTimeoutSec:
+        thinkingSecDraft.trim() !== '' && Number.isFinite(Number(thinkingSecDraft))
+          ? Math.min(3600, Math.max(5, Math.round(Number(thinkingSecDraft))))
           : null
     })
-    pushToast('ok', 'Saved AI parameters & routing limits')
+    pushToast('ok', 'Saved AI parameters')
   }
 
   const saveNetworkPolicy = async () => {
@@ -489,6 +527,35 @@ export function SettingsView() {
                 </SettingRow>
 
                 <SettingRow
+                  title="Font Size"
+                  description="Adjust message, code block, and composer text size across AI Chat and Agents."
+                >
+                  <div className="inline-flex rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.75 text-[11.5px]">
+                    {(
+                      [
+                        { id: 'small', label: 'Small' },
+                        { id: 'normal', label: 'Normal' },
+                        { id: 'large', label: 'Big' }
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => void updateSettings({ fontSize: opt.id })}
+                        className={clsx(
+                          'rounded-[5px] px-3 py-1 font-medium transition-colors cursor-pointer',
+                          (settings.fontSize || 'normal') === opt.id
+                            ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                            : 'text-[var(--fg-muted)] hover:text-[var(--fg-secondary)]'
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </SettingRow>
+
+                <SettingRow
                   title="Compact Icon-Only Sidebar"
                   description="Collapse the left navigation sidebar into a 52px icon rail with tooltips."
                 >
@@ -603,6 +670,105 @@ export function SettingsView() {
               </div>
 
               <SettingRow
+                title="AI Thinking Time Limit"
+                description="Choose how long Lokos waits while a reasoning model is thinking before telling it to end thinking and answer immediately — or select No Limit to wait as long as needed."
+              >
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select
+                      aria-label="AI thinking time limit"
+                      value={
+                        settings.thinkingTimeoutSec === null
+                          ? 'none'
+                          : customThinkingMode
+                            ? 'custom'
+                            : String(settings.thinkingTimeoutSec)
+                      }
+                      onChange={(e) => {
+                        const v = e.target.value
+                        if (v === 'none') {
+                          setCustomThinkingMode(false)
+                          setThinkingSecDraft('')
+                          void updateSettings({ thinkingTimeoutSec: null })
+                        } else if (v === 'custom') {
+                          setCustomThinkingMode(true)
+                          const fallbackSec = settings.thinkingTimeoutSec ?? 45
+                          setThinkingSecDraft(String(fallbackSec))
+                          void updateSettings({ thinkingTimeoutSec: fallbackSec })
+                        } else {
+                          const sec = Number(v)
+                          setCustomThinkingMode(false)
+                          setThinkingSecDraft(String(sec))
+                          void updateSettings({ thinkingTimeoutSec: sec })
+                        }
+                      }}
+                      className="w-64 text-[12px]"
+                    >
+                      <option value="none">No Limit (Wait until finished)</option>
+                      <option value="15">15 seconds</option>
+                      <option value="30">30 seconds</option>
+                      <option value="45">45 seconds</option>
+                      <option value="60">1 minute (60s)</option>
+                      <option value="120">2 minutes (120s)</option>
+                      <option value="180">3 minutes (180s)</option>
+                      <option value="300">5 minutes (300s)</option>
+                      <option value="custom">Custom duration (seconds)…</option>
+                    </Select>
+
+                    {settings.thinkingTimeoutSec !== null && (
+                      <div className="flex items-center gap-1.5">
+                        <Input
+                          type="number"
+                          min={5}
+                          max={3600}
+                          step={5}
+                          aria-label="Custom thinking wait time in seconds"
+                          value={thinkingSecDraft}
+                          onChange={(e) => {
+                            setThinkingSecDraft(e.target.value)
+                            const n = Number(e.target.value)
+                            if (
+                              e.target.value.trim() !== '' &&
+                              Number.isFinite(n) &&
+                              ![15, 30, 45, 60, 120, 180, 300].includes(Math.round(n))
+                            ) {
+                              setCustomThinkingMode(true)
+                            }
+                          }}
+                          onBlur={() => {
+                            if (thinkingSecDraft.trim() === '') {
+                              setCustomThinkingMode(false)
+                              void updateSettings({ thinkingTimeoutSec: null })
+                              return
+                            }
+                            const clamped = Math.min(
+                              3600,
+                              Math.max(5, Math.round(Number(thinkingSecDraft) || 30))
+                            )
+                            setThinkingSecDraft(String(clamped))
+                            setCustomThinkingMode(![15, 30, 45, 60, 120, 180, 300].includes(clamped))
+                            void updateSettings({ thinkingTimeoutSec: clamped })
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              ;(e.currentTarget as HTMLInputElement).blur()
+                            }
+                          }}
+                          className="w-22 font-mono text-[12px]"
+                        />
+                        <span className="text-[11.5px] text-[var(--fg-muted)]">sec</span>
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[var(--fg-muted)]">
+                    {settings.thinkingTimeoutSec === null
+                      ? 'Active: No limit — deep reasoning models can think indefinitely without client timeout.'
+                      : `Active: After ${settings.thinkingTimeoutSec}s of thinking, Lokos closes the thought block and prompts the model to deliver its final answer immediately.`}
+                  </p>
+                </div>
+              </SettingRow>
+
+              <SettingRow
                 title="Router Locality Preference"
                 description="Controls how Auto Router weighs local hardware against cloud frontier models."
               >
@@ -648,20 +814,46 @@ export function SettingsView() {
               </SettingRow>
 
               <SettingRow
+                title="Live Read-Aloud While Generating (AI Chat)"
+                description="Start speaking AI Chat responses sentence-by-sentence immediately while the model is still generating text (Agents use the Speak toggle in the Agent toolbar)."
+              >
+                <Switch
+                  checked={Boolean(settings.chatAutoSpeak)}
+                  onChange={(chatAutoSpeak) => {
+                    if (!chatAutoSpeak) stopSpeaking()
+                    void updateSettings({ chatAutoSpeak })
+                  }}
+                  label="Read AI Chat replies out loud while generating"
+                />
+              </SettingRow>
+
+              <SettingRow
                 title="Human Voice Output (Chat & Agents)"
-                description="Choose from 30 natural human neural voices ($0 free), connected OpenAI/local studio voices, or offline OS voices (0ms instant delay)."
+                description="Automatically prefers your local Kokoro Docker TTS when enabled, plus 14 native Kokoro voices, 30 Human Neural voices ($0 free), OpenAI studio voices, or offline OS voices."
               >
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <Select
-                      value={settings.ttsVoiceId || 'neural:en-US-AvaMultilingualNeural'}
+                      value={settings.ttsVoiceId || 'auto'}
                       onChange={(e) => {
                         stopSpeaking()
                         setPreviewingVoice(false)
                         void updateSettings({ ttsVoiceId: e.target.value })
                       }}
-                      className="w-64"
+                      className="w-72"
                     >
+                      <option value="auto">
+                        Automatic (Prefer Local Kokoro → Human Neural)
+                      </option>
+                      {kokoroVoices.length > 0 && (
+                        <optgroup label="Local Kokoro 82M Voices ($0 Docker)">
+                          {kokoroVoices.map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                       {neuralVoices.length > 0 && (
                         <optgroup label="Human Neural Voices ($0 Free)">
                           {neuralVoices.map((v) => (
@@ -710,14 +902,17 @@ export function SettingsView() {
                           stopSpeaking()
                           setPreviewingVoice(false)
                         } else {
-                          const vid = settings.ttsVoiceId || 'neural:en-US-AvaMultilingualNeural'
+                          const vid = settings.ttsVoiceId || 'auto'
                           const matched = ttsVoices.find((v) => v.id === vid)
                           setPreviewingVoice(true)
                           previewVoice({
                             voiceId: vid,
-                            voiceLabel: matched?.label,
+                            voiceLabel:
+                              matched?.label ??
+                              (kokoroVoices.length > 0 ? 'Ava' : 'Ava'),
                             rate: settings.ttsRate ?? 1.0,
-                            onEnd: () => setPreviewingVoice(false)
+                            onEnd: () => setPreviewingVoice(false),
+                            onError: (msg) => pushToast('error', msg)
                           })
                         }
                       }}
@@ -739,50 +934,52 @@ export function SettingsView() {
                 </div>
               </SettingRow>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
-                    Max Cost Ceiling / Turn (USD)
-                  </label>
-                  <Input
-                    type="number"
-                    min={0}
-                    step={0.001}
-                    value={maxCost}
-                    onChange={(e) => setMaxCost(e.target.value)}
-                    placeholder="No limit"
-                    className="font-mono"
-                  />
+              <SettingRow
+                title="Voice Input — Speech-to-Text (Chat & Agents)"
+                description="Select which engine transcribes your microphone speech (kept completely separate from TTS reading voices like Kokoro)."
+              >
+                <div className="space-y-1.5">
+                  <Select
+                    value={settings.sttProviderId || 'auto'}
+                    onChange={(e) => void updateSettings({ sttProviderId: e.target.value })}
+                    className="w-72"
+                  >
+                    <option value="auto">
+                      Automatic (Local Whisper STT → Gemini → OpenAI)
+                    </option>
+                    <option value="webspeech">
+                      Browser Offline WebSpeech Only (No API calls)
+                    </option>
+                    {sttEligibleProviders.length > 0 && (
+                      <optgroup label="Connected STT-Capable Providers">
+                        {sttEligibleProviders.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({PROVIDER_CATALOG[p.kind].label})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </Select>
+                  <p className="text-[11px] text-[var(--fg-muted)]">
+                    For local Docker Whisper STT, run <code className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 font-mono text-[10.5px]">ghcr.io/speaches-ai/speaches:latest-cpu</code> on port <code className="font-mono">8000</code> and add <code className="font-mono">http://127.0.0.1:8000/v1</code>.
+                  </p>
                 </div>
-                <div>
-                  <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
-                    Execution Time Ceiling (ms)
-                  </label>
-                  <Input
-                    type="number"
-                    min={500}
-                    step={1000}
-                    value={maxLatency}
-                    onChange={(e) => setMaxLatency(e.target.value)}
-                    placeholder="Provider timeout"
-                    className="font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
-                    Auto-Compact Threshold (tokens)
-                  </label>
-                  <Input
-                    type="number"
-                    min={2000}
-                    step={2000}
-                    value={autoCompactTokens}
-                    onChange={(e) => setAutoCompactTokens(e.target.value)}
-                    placeholder="Manual only (e.g. 24000)"
-                    className="font-mono"
-                  />
-                </div>
-              </div>
+              </SettingRow>
+
+              <SettingRow
+                title="Auto-Compact Threshold (tokens)"
+                description="Automatically compress older conversation history once uncompacted tokens exceed this threshold (leave blank for manual compaction only)."
+              >
+                <Input
+                  type="number"
+                  min={2000}
+                  step={2000}
+                  value={autoCompactTokens}
+                  onChange={(e) => setAutoCompactTokens(e.target.value)}
+                  placeholder="Manual only (e.g. 24000)"
+                  className="w-52 font-mono"
+                />
+              </SettingRow>
 
               <div className="space-y-2 pt-2">
                 <div className="flex items-center justify-between">

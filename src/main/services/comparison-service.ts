@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import {
+  computeUsdCost,
+  estimateTokensFromText,
+  resolveCatalogPricing
+} from '@shared/model-pricing'
 import type {
   ChatContentPart,
   ChatMessage,
@@ -61,7 +66,26 @@ export class ComparisonService {
     private readonly settings?: SettingsService
   ) {}
 
-  private toResultDTO(r: ResultRow): ComparisonResultDTO {
+  private toResultDTO(r: ResultRow, promptText?: string): ComparisonResultDTO {
+    let inputTokens = r.input_tokens
+    let outputTokens = r.output_tokens
+    let estimatedCostUsd = r.estimated_cost_usd
+    if (estimatedCostUsd === null && r.model_id) {
+      if (outputTokens === null && r.content) outputTokens = estimateTokensFromText(r.content)
+      if (inputTokens === null && outputTokens !== null) {
+        inputTokens = estimateTokensFromText(promptText ?? 'comparison prompt')
+      }
+      const regModel = r.config_id ? this.registry.getModel(r.config_id, r.model_id) : null
+      const pricing =
+        regModel?.pricing ??
+        resolveCatalogPricing({
+          modelId: r.model_id,
+          locality: r.locality,
+          providerKind: r.provider_kind,
+          isFree: r.locality === 'local' || regModel?.isFree === true
+        })
+      estimatedCostUsd = computeUsdCost(inputTokens, outputTokens, pricing)
+    }
     return {
       id: r.id,
       runId: r.run_id,
@@ -73,9 +97,9 @@ export class ComparisonService {
       content: r.content,
       status: r.status,
       errorMessage: r.error_message,
-      inputTokens: r.input_tokens,
-      outputTokens: r.output_tokens,
-      estimatedCostUsd: r.estimated_cost_usd,
+      inputTokens,
+      outputTokens,
+      estimatedCostUsd,
       latencyMs: r.latency_ms,
       firstTokenMs: r.first_token_ms,
       finishReason: r.finish_reason,
@@ -94,7 +118,7 @@ export class ComparisonService {
       attachments: JSON.parse(r.attachments || '[]') as MessageAttachmentInput[],
       params: JSON.parse(r.params || '{}') as GenerationParams,
       preferredResultId: r.preferred_result_id,
-      results: results.map((res) => this.toResultDTO(res)),
+      results: results.map((res) => this.toResultDTO(res, r.prompt)),
       createdAt: r.created_at
     }
   }

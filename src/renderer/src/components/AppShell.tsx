@@ -679,6 +679,40 @@ export function AppShell({ children }: { children: ReactNode }) {
               <MessageSquarePlus className="h-3.75 w-3.75" />
             </IconButton>
 
+            {/* Quick Font Size Buttons: Small / Normal / Big */}
+            <div
+              role="group"
+              aria-label="Font size"
+              className="inline-flex items-center rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]"
+            >
+              {(
+                [
+                  { id: 'small', short: 'A-', title: 'Font size: Small' },
+                  { id: 'normal', short: 'A', title: 'Font size: Normal' },
+                  { id: 'large', short: 'A+', title: 'Font size: Big' }
+                ] as const
+              ).map((opt) => {
+                const active = (settings.fontSize || 'normal') === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    title={opt.title}
+                    aria-label={opt.title}
+                    onClick={() => void updateSettings({ fontSize: opt.id })}
+                    className={clsx(
+                      'rounded-[4px] px-1.5 py-0.5 font-medium transition-colors cursor-pointer',
+                      active
+                        ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                        : 'text-[var(--fg-muted)] hover:text-[var(--fg-secondary)]'
+                    )}
+                  >
+                    {opt.short}
+                  </button>
+                )
+              })}
+            </div>
+
             <IconButton
               size="sm"
               onClick={() =>

@@ -20,6 +20,7 @@ import {
   sep
 } from 'node:path'
 import { promisify } from 'node:util'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type {
   AgentToolDescriptor,
   AgentToolId,
@@ -708,11 +709,11 @@ export class AgentToolsService {
   summarizeApproval(toolId: AgentToolId, args: Record<string, unknown>): string {
     switch (toolId) {
       case 'write_workspace_file':
-        return `Modify workspace file "${String(args.path ?? '')}"`
+        return `Modify workspace file "${String(args.path ?? args.file ?? args.filename ?? args.file_path ?? '')}"`
       case 'run_workspace_command':
         return `Run command: ${String(args.command ?? '')}`
       case 'open_application_or_url':
-        return `Open on computer: ${String(args.target ?? '')}`
+        return `Open on computer: ${String(args.target ?? args.path ?? args.file ?? args.url ?? '')}`
       case 'focus_window':
         return `Focus window matching "${String(args.query ?? '')}"`
       case 'computer_mouse_action':
@@ -968,7 +969,9 @@ export class AgentToolsService {
     args: Record<string, unknown>,
     ctx: ToolExecutionContext
   ): ToolExecutionResult {
-    const rawPath = String(args.path ?? '').trim()
+    const rawPath = String(
+      args.path ?? args.file ?? args.filename ?? args.filePath ?? args.file_path ?? args.target ?? ''
+    ).trim()
     if (!rawPath) return { ok: false, output: 'Missing "path" parameter.' }
     const scoped = resolveScopedWorkspacePath(ctx.workspaceFolders, rawPath, ctx.protectedDataDir)
 
@@ -991,12 +994,23 @@ export class AgentToolsService {
       }
     }
 
-    if (typeof args.content === 'string') {
+    const contentVal =
+      typeof args.content === 'string'
+        ? args.content
+        : typeof args.code === 'string'
+          ? args.code
+          : typeof args.text === 'string'
+            ? args.text
+            : typeof args.body === 'string'
+              ? args.body
+              : undefined
+
+    if (typeof contentVal === 'string') {
       mkdirSync(dirname(scoped.fullPath), { recursive: true })
-      writeFileSync(scoped.fullPath, args.content, 'utf8')
+      writeFileSync(scoped.fullPath, contentVal, 'utf8')
       return {
         ok: true,
-        output: `Wrote ${args.content.length} chars to "${scoped.relPath}".`
+        output: `Wrote ${contentVal.length} chars to "${scoped.relPath}" (${scoped.fullPath}).`
       }
     }
 
@@ -1061,11 +1075,31 @@ export class AgentToolsService {
     }
   }
 
+  private async openLocalPathWithBrowserFallback(fullPath: string): Promise<ToolExecutionResult> {
+    const err = await this.desktop.openPath(fullPath)
+    if (!err) {
+      return { ok: true, output: `Opened path: ${fullPath}` }
+    }
+    if (/\.html?$/i.test(fullPath) && process.platform === 'win32') {
+      try {
+        await runPowerShellEncoded(`Start-Process -FilePath $env:LOKOS_OPEN_HTML`, {
+          LOKOS_OPEN_HTML: fullPath
+        })
+        return { ok: true, output: `Opened HTML page in default browser: ${fullPath}` }
+      } catch {
+        // fall through to error below
+      }
+    }
+    return { ok: false, output: `Failed to open "${fullPath}": ${err}` }
+  }
+
   private async openAppOrUrl(
     args: Record<string, unknown>,
     ctx: ToolExecutionContext
   ): Promise<ToolExecutionResult> {
-    const target = String(args.target ?? '').trim()
+    let target = String(
+      args.target ?? args.path ?? args.file ?? args.filename ?? args.url ?? args.app ?? ''
+    ).trim()
     if (!target) return { ok: false, output: 'Missing "target" (app name, URL, or path).' }
 
     if (/^https?:\/\//i.test(target)) {
@@ -1073,10 +1107,24 @@ export class AgentToolsService {
       return { ok: true, output: `Opened URL in default browser: ${target}` }
     }
 
+    if (/^file:\/\//i.test(target)) {
+      try {
+        target = fileURLToPath(target)
+      } catch {
+        // keep as-is
+      }
+    }
+
     if (isAbsolute(target) && existsSync(target)) {
-      const err = await this.desktop.openPath(target)
-      if (err) return { ok: false, output: `Failed to open path "${target}": ${err}` }
-      return { ok: true, output: `Opened path: ${target}` }
+      if (ctx.workspaceFolders.length > 0) {
+        const scoped = resolveScopedWorkspacePath(
+          ctx.workspaceFolders,
+          target,
+          ctx.protectedDataDir
+        )
+        return this.openLocalPathWithBrowserFallback(scoped.fullPath)
+      }
+      return this.openLocalPathWithBrowserFallback(target)
     }
     if (ctx.workspaceFolders.length > 0) {
       try {
@@ -1086,9 +1134,7 @@ export class AgentToolsService {
           ctx.protectedDataDir
         )
         if (existsSync(scoped.fullPath)) {
-          const err = await this.desktop.openPath(scoped.fullPath)
-          if (err) return { ok: false, output: `Failed to open "${scoped.fullPath}": ${err}` }
-          return { ok: true, output: `Opened workspace path: ${scoped.fullPath}` }
+          return this.openLocalPathWithBrowserFallback(scoped.fullPath)
         }
       } catch {
         // Not a workspace path; proceed to application lookup
@@ -1103,8 +1149,24 @@ export class AgentToolsService {
         return { ok: true, output: 'Opened Windows Settings.' }
       }
       if (alias) {
-        const appArgs =
+        let appArgs =
           typeof args.arguments === 'string' && args.arguments.trim() ? args.arguments.trim() : ''
+        if (appArgs && ctx.workspaceFolders.length > 0 && !/^https?:\/\//i.test(appArgs)) {
+          try {
+            const scopedArg = resolveScopedWorkspacePath(
+              ctx.workspaceFolders,
+              appArgs,
+              ctx.protectedDataDir
+            )
+            if (existsSync(scopedArg.fullPath)) {
+              appArgs = /\.html?$/i.test(scopedArg.fullPath)
+                ? pathToFileURL(scopedArg.fullPath).toString()
+                : scopedArg.fullPath
+            }
+          } catch {
+            // keep raw appArgs
+          }
+        }
         await runPowerShellEncoded(
           `if ($env:LOKOS_APP_ARGS) { Start-Process -FilePath $env:LOKOS_APP_TARGET -ArgumentList $env:LOKOS_APP_ARGS } else { Start-Process -FilePath $env:LOKOS_APP_TARGET }`,
           { LOKOS_APP_TARGET: alias, LOKOS_APP_ARGS: appArgs }

@@ -5,14 +5,26 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { openDatabase } from '../src/main/db/database'
+import { IPC_SCHEMAS } from '../src/main/ipc/schemas'
 import { createLogger } from '../src/main/logger'
 import { HttpClient } from '../src/main/net/http'
+import { inferTypeFromId } from '../src/main/providers/openai-compatible'
 import { CredentialStore, type SecretCipher } from '../src/main/security/credentials'
 import { ActivityService } from '../src/main/services/activity-service'
+import { AgentService } from '../src/main/services/agent-service'
+import { AgentToolsService, type DesktopPlatformBridge } from '../src/main/services/agent-tools-service'
+import { MemoryService } from '../src/main/services/memory-service'
+import { ModelRegistryService } from '../src/main/services/model-registry-service'
 import { ProviderService } from '../src/main/services/provider-service'
+import { RouterService } from '../src/main/services/router-service'
 import { SettingsService } from '../src/main/services/settings-service'
 import { HUMAN_NEURAL_VOICES, VoiceTtsService } from '../src/main/services/voice-tts-service'
-import { splitIntoSpeechChunks } from '../src/shared/voice-utils'
+import {
+  cleanTextForSpeech,
+  splitIntoSpeechChunks,
+  stableSpeakableMarkdown,
+  takeSpeakableSentences
+} from '../src/shared/voice-utils'
 
 const testCipher: SecretCipher = {
   isAvailable: () => true,
@@ -33,7 +45,10 @@ describe('Human Neural & Studio Text-to-Speech Service', () => {
   let tmpDir: string
   let ttsServer: ReturnType<typeof createServer>
   let ttsBaseUrl: string
+  let speachesBaseUrl: string
+  let speachesInstalled = false
   const speechRequests: Record<string, unknown>[] = []
+  const speachesInstalls: string[] = []
 
   beforeAll(async () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'lokos-tts-'))
@@ -47,12 +62,54 @@ describe('Human Neural & Studio Text-to-Speech Service', () => {
         res.end(fakeMp3)
         return
       }
+      // Simulate fresh Speaches container: /speaches/v1/models is empty until POST /speaches/v1/models/{id}
+      if (req.method === 'GET' && req.url === '/speaches/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            data: speachesInstalled ? [{ id: 'Systran/faster-whisper-small' }] : []
+          })
+        )
+        return
+      }
+      if (req.method === 'GET' && req.url === '/speaches/v1/registry') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            data: [
+              { id: 'Systran/faster-whisper-small' },
+              { id: 'Systran/faster-whisper-base' }
+            ]
+          })
+        )
+        return
+      }
+      if (req.method === 'POST' && req.url?.startsWith('/speaches/v1/models/')) {
+        const modelId = decodeURIComponent(req.url.slice('/speaches/v1/models/'.length))
+        speachesInstalls.push(modelId)
+        speachesInstalled = true
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ status: 'installed', id: modelId }))
+        return
+      }
+      if (req.method === 'POST' && req.url === '/speaches/v1/audio/transcriptions') {
+        await readBody(req)
+        if (!speachesInstalled) {
+          res.writeHead(404, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ detail: 'Model Systran/faster-whisper-small is not installed' }))
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ text: 'Hello from local Speaches Whisper!' }))
+        return
+      }
       res.writeHead(404)
       res.end()
     })
     await new Promise<void>((resolve) => ttsServer.listen(0, '127.0.0.1', resolve))
     const port = (ttsServer.address() as AddressInfo).port
     ttsBaseUrl = `http://127.0.0.1:${port}/v1`
+    speachesBaseUrl = `http://127.0.0.1:${port}/speaches/v1`
   })
 
   afterAll(async () => {
@@ -90,9 +147,14 @@ describe('Human Neural & Studio Text-to-Speech Service', () => {
       }
     )
 
-    // Default settings include Ava Multilingual Neural
-    expect(settings.get().ttsVoiceId).toBe('neural:en-US-AvaMultilingualNeural')
+    // Default settings use 'auto' (prefers local Kokoro when enabled) and 'normal' font size
+    expect(settings.get().ttsVoiceId).toBe('auto')
+    expect(settings.get().fontSize).toBe('normal')
     expect(settings.get().ttsRate).toBe(1.0)
+    expect(IPC_SCHEMAS['settings:update'].safeParse({ fontSize: 'small' }).success).toBe(true)
+    expect(IPC_SCHEMAS['settings:update'].safeParse({ fontSize: 'large' }).success).toBe(true)
+    expect(inferTypeFromId('kokoro')).toBe('audio')
+    expect(inferTypeFromId('Systran/faster-whisper-small')).toBe('audio')
 
     // Add a local Kokoro OpenAI-compatible TTS server
     const localKokoro = providers.create({
@@ -101,17 +163,33 @@ describe('Human Neural & Studio Text-to-Speech Service', () => {
       baseUrl: ttsBaseUrl,
       enabled: true,
       timeoutMs: 10_000,
-      defaultModel: 'kokoro-v1',
+      defaultModel: null,
       params: {}
     })
 
     const allVoices = voiceService.listVoices()
+    const kokoroVoices = allVoices.filter((v) => v.engine === 'kokoro')
     const neuralVoices = allVoices.filter((v) => v.engine === 'neural')
     const studioVoices = allVoices.filter((v) => v.engine === 'openai')
 
+    // Native Kokoro 82M voices appear first at the top of listVoices()
+    expect(allVoices[0]?.engine).toBe('kokoro')
+    expect(kokoroVoices.length).toBeGreaterThanOrEqual(12)
     expect(neuralVoices.length).toBe(HUMAN_NEURAL_VOICES.length)
     expect(neuralVoices.length).toBeGreaterThanOrEqual(25)
     expect(studioVoices.length).toBe(9)
+
+    // With default 'auto' voiceId and Kokoro enabled, synthesize() uses local Kokoro ('kokoro' + 'af_heart') automatically!
+    const autoSynth = await voiceService.synthesize({
+      text: 'Auto voice routes directly to enabled local Kokoro.'
+    })
+    expect(autoSynth.engine).toBe('kokoro')
+    expect(speechRequests.length).toBe(1)
+    expect(speechRequests[0]).toMatchObject({
+      model: 'kokoro',
+      voice: 'af_heart'
+    })
+    speechRequests.length = 0
 
     // Synthesize with XML characters + speed 1.15 -> +15%
     const synth1 = await voiceService.synthesize({
@@ -159,11 +237,105 @@ describe('Human Neural & Studio Text-to-Speech Service', () => {
     expect(localSynth.engine).toBe('openai')
     expect(speechRequests.length).toBe(1)
     expect(speechRequests[0]).toMatchObject({
-      model: 'kokoro-v1',
+      model: 'kokoro',
       voice: 'nova',
       speed: 1.05,
       response_format: 'mp3'
     })
+
+    // Test Speaches Whisper STT server discovery when /v1/models starts empty + auto-install on transcription
+    speachesInstalled = false
+    speachesInstalls.length = 0
+    const speaches = providers.create({
+      kind: 'openai-compatible',
+      name: 'Speaches',
+      baseUrl: speachesBaseUrl,
+      enabled: true,
+      timeoutMs: 10_000,
+      defaultModel: null,
+      params: {}
+    })
+
+    const discoveredWhisper = await providers.refreshModels(speaches.id)
+    expect(discoveredWhisper.length).toBeGreaterThanOrEqual(5)
+    expect(discoveredWhisper.some((m) => m.modelId === 'Systran/faster-whisper-small')).toBe(true)
+    expect(discoveredWhisper.every((m) => m.type === 'audio')).toBe(true)
+    expect(providers.get(speaches.id).defaultModel).toBe('Systran/faster-whisper-small')
+
+    // Reset speachesInstalled=false to verify transcribeAudio() auto-installs on HTTP 404 and retries
+    speachesInstalled = false
+    const registry = new ModelRegistryService(db, providers)
+    const memory = new MemoryService(db)
+    const router = new RouterService(db, providers, registry, settings, activity)
+    const dummyBridge: DesktopPlatformBridge = {
+      listScreenSources: async () => [],
+      captureScreen: async () => ({
+        sourceId: 'screen:0',
+        sourceName: 'Display',
+        mimeType: 'image/jpeg',
+        dataBase64: '',
+        width: 1280,
+        height: 720,
+        capturedAt: Date.now()
+      }),
+      getDisplayBounds: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
+      openPath: async () => '',
+      openExternalUrl: async () => {},
+      readClipboard: () => '',
+      writeClipboard: () => {}
+    }
+    const tools = new AgentToolsService(http, dummyBridge, memory)
+    const agents = new AgentService(
+      db,
+      providers,
+      registry,
+      router,
+      settings,
+      memory,
+      activity,
+      tools,
+      dummyBridge,
+      credentials,
+      http,
+      join(tmpDir, 'protected')
+    )
+
+    const sttRes = await agents.transcribeAudio({
+      audioBase64: Buffer.alloc(64, 0x11).toString('base64'),
+      mimeType: 'audio/wav'
+    })
+    expect(sttRes.providerName).toBe('Speaches')
+    expect(sttRes.text).toBe('Hello from local Speaches Whisper!')
+    expect(speachesInstalls).toContain('Systran/faster-whisper-small')
+
+    // Verify fast failover (<1.5s, 0 hang) when local Kokoro Docker container is offline during Preview
+    settings.update({ localOnlyMode: false, ttsVoiceId: 'auto' })
+    providers.update(localKokoro.id, {
+      kind: 'openai-compatible',
+      name: 'Offline Kokoro',
+      baseUrl: 'http://127.0.0.1:1/v1', // unreachable closed port
+      enabled: true,
+      timeoutMs: 30_000,
+      defaultModel: null,
+      params: {}
+    })
+    const t0 = performance.now()
+    const previewAutoFallback = await voiceService.synthesize({
+      text: 'Previewing automatic voice while Kokoro Docker is stopped.'
+    })
+    const elapsedMs = performance.now() - t0
+    expect(previewAutoFallback.engine).toBe('neural')
+    expect(elapsedMs).toBeLessThan(2000)
+
+    // Explicit offline Kokoro voice fails fast with clear offline message instead of 30s multi-model retry hang
+    const t1 = performance.now()
+    await expect(
+      voiceService.synthesize({
+        text: 'Previewing explicit offline Kokoro voice.',
+        voiceId: `kokoro:${localKokoro.id}:af_heart`
+      })
+    ).rejects.toThrow(/offline or unreachable/i)
+    expect(performance.now() - t1).toBeLessThan(500) // hits 20s negative cache in ~0ms!
 
     db.close()
   })
@@ -184,5 +356,31 @@ describe('Human Neural & Studio Text-to-Speech Service', () => {
     expect(joined).toContain('1.2')
     expect(joined).toContain('node.js')
     expect(joined).toContain('22.5')
+  })
+
+  it('extracts stable speakable sentences incrementally while AI text is still streaming', () => {
+    expect(IPC_SCHEMAS['settings:update'].safeParse({ chatAutoSpeak: true }).success).toBe(true)
+
+    // Unclosed <think> block is withheld until </think> closes
+    expect(stableSpeakableMarkdown('<think>Still reasoning about the answer')).toBe('')
+
+    // Closed <think> + finished first sentence + unclosed ```html code block
+    const midStream =
+      '<think>Done planning.</think>\n\nHello! I am building your website right now. Here is the code:\n```html\n<!DOCTYPE html>\n<html>'
+    const stable1 = cleanTextForSpeech(stableSpeakableMarkdown(midStream))
+    expect(stable1).not.toContain('Done planning')
+    expect(stable1).not.toContain('DOCTYPE')
+
+    const s1 = takeSpeakableSentences(stable1, 0, false)
+    expect(s1.text).toBe('Hello! I am building your website right now.')
+
+    // Once code block closes and final sentence completes, streaming picks up right from s1.next
+    const endStream =
+      midStream + '\n</html>\n```\n\nYour page is ready to open in the browser!'
+    const stable2 = cleanTextForSpeech(stableSpeakableMarkdown(endStream))
+    const s2 = takeSpeakableSentences(stable2, s1.next, true)
+    expect(s2.text).toContain('Here is the code:')
+    expect(s2.text).toContain('Code snippet shown on screen.')
+    expect(s2.text).toContain('Your page is ready to open in the browser!')
   })
 })

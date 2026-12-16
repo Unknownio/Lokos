@@ -1,3 +1,4 @@
+import { formatUsd } from '@shared/model-pricing'
 import type {
   AgentApprovalMode,
   AgentDTO,
@@ -20,6 +21,7 @@ import {
   ChevronDown,
   ChevronRight,
   Cloud,
+  Copy,
   FileCode2,
   FolderOpen,
   FolderPlus,
@@ -49,23 +51,28 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MarkdownMessage } from '../components/MarkdownMessage'
 import { ModelSelector } from '../components/ModelSelector'
 import { Modal } from '../components/Overlays'
+import { WorkspaceFileMapModal } from '../components/WorkspaceFileMapModal'
 import {
   Badge,
   Button,
   IconButton,
   Input,
   Kbd,
+  RelativeAge,
   Select,
   Switch,
   Textarea
 } from '../components/ui'
 import { ipcInvoke, ipcOn } from '../lib/ipc-client'
 import {
+  beginStreamingSpeech,
+  getActiveStreamingSpeech,
   listSystemVoices,
   previewVoice,
   speakText,
   startVoiceCapture,
   stopSpeaking,
+  waitForStreamingSpeechEnd,
   type ActiveVoiceSession
 } from '../lib/voice'
 import { useAppStore } from '../store/app-store'
@@ -136,6 +143,7 @@ export function AgentsView() {
   const attachFolderToAgent = useAppStore((s) => s.attachFolderToAgent)
   const removeFolderFromAgent = useAppStore((s) => s.removeFolderFromAgent)
   const startAgentRun = useAppStore((s) => s.startAgentRun)
+  const updateAgentRun = useAppStore((s) => s.updateAgentRun)
   const openAgentRun = useAppStore((s) => s.openAgentRun)
   const deleteAgentRun = useAppStore((s) => s.deleteAgentRun)
   const compactAgentRun = useAppStore((s) => s.compactAgentRun)
@@ -151,6 +159,9 @@ export function AgentsView() {
     () => agents.find((a) => a.id === selectedAgentId) ?? agents[0] ?? null,
     [agents, selectedAgentId]
   )
+  const sessionFolders = activeAgentRun?.workspaceFolders ?? []
+  const sessionScreenWatch = Boolean(activeAgentRun?.screenWatchEnabled)
+  const sessionScreenSourceId = activeAgentRun?.screenSourceId ?? null
 
   const [promptText, setPromptText] = useState('')
   const [editorModal, setEditorModal] = useState<
@@ -160,6 +171,7 @@ export function AgentsView() {
   const [screenSources, setScreenSources] = useState<ScreenCaptureSourceDTO[]>([])
   const [loadingSources, setLoadingSources] = useState(false)
   const [livePreviewFrame, setLivePreviewFrame] = useState<ScreenFrameDTO | null>(null)
+  const [screenCaptureError, setScreenCaptureError] = useState<string | null>(null)
   const [zoomedImageBase64, setZoomedImageBase64] = useState<string | null>(null)
 
   // $0 Workspace File Map, Compaction & Cloud Escalation UI state
@@ -167,7 +179,6 @@ export function AgentsView() {
   const [fileMapBuilding, setFileMapBuilding] = useState(false)
   const [fileMapProgressText, setFileMapProgressText] = useState<string | null>(null)
   const [fileMapModalOpen, setFileMapModalOpen] = useState(false)
-  const [fileMapFilter, setFileMapFilter] = useState('')
   const [compactedSummaryOpen, setCompactedSummaryOpen] = useState(false)
   const [selectedCloudCandidateKey, setSelectedCloudCandidateKey] = useState<string>('')
   const [escalationDiagOpen, setEscalationDiagOpen] = useState(false)
@@ -178,14 +189,19 @@ export function AgentsView() {
   const [audioLevel, setAudioLevel] = useState(0)
   const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null)
   const [speakingTurnBuffering, setSpeakingTurnBuffering] = useState(false)
+  const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null)
   const [liveHandsFree, setLiveHandsFree] = useState(false)
   const [voiceMenuOpen, setVoiceMenuOpen] = useState(false)
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([])
   const [previewingVoice, setPreviewingVoice] = useState(false)
 
-  const selectedVoiceId = settings.ttsVoiceId || 'neural:en-US-AvaMultilingualNeural'
+  const selectedVoiceId = settings.ttsVoiceId || 'auto'
   const speechRate = settings.ttsRate ?? 1.0
 
+  const kokoroVoices = useMemo(
+    () => ttsVoices.filter((v) => v.engine === 'kokoro'),
+    [ttsVoices]
+  )
   const neuralVoices = useMemo(
     () => ttsVoices.filter((v) => v.engine === 'neural'),
     [ttsVoices]
@@ -195,11 +211,14 @@ export function AgentsView() {
     [ttsVoices]
   )
   const activeVoiceShortName = useMemo(() => {
+    if (selectedVoiceId === 'auto') {
+      return kokoroVoices.length > 0 ? 'Kokoro Auto' : 'Auto'
+    }
     const matched = ttsVoices.find((v) => v.id === selectedVoiceId)
     if (matched) return matched.label.split('—')[0]?.trim() ?? 'Voice'
     if (selectedVoiceId.startsWith('system:')) return 'System'
-    return 'Ava'
-  }, [ttsVoices, selectedVoiceId])
+    return 'Auto'
+  }, [ttsVoices, kokoroVoices, selectedVoiceId])
 
   const voiceSessionRef = useRef<ActiveVoiceSession | null>(null)
   const liveHandsFreeRef = useRef(false)
@@ -256,19 +275,22 @@ export function AgentsView() {
     setEscalationDiagOpen(false)
   }, [pendingCloudEscalation])
 
-  // Load $0 Workspace File Map status whenever active agent or folders change (and after turns finish)
+  // Load $0 Isolated Session File Map status whenever active session or its folders change
   const refreshFileMaps = useCallback(async () => {
-    if (!activeAgent || activeAgent.workspaceFolders.length === 0) {
+    if (!activeAgentRun || sessionFolders.length === 0) {
       setFileMaps([])
       return
     }
     try {
-      const maps = await ipcInvoke('agents:fileMap:get', { agentId: activeAgent.id })
+      const maps = await ipcInvoke('agents:fileMap:get', {
+        scopeType: 'agent_run',
+        scopeId: activeAgentRun.id
+      })
       setFileMaps(maps)
     } catch {
       // ignore
     }
-  }, [activeAgent?.id, activeAgent?.workspaceFolders.join('|')])
+  }, [activeAgentRun?.id, sessionFolders.join('|')])
 
   useEffect(() => {
     void refreshFileMaps()
@@ -282,24 +304,40 @@ export function AgentsView() {
   }, [])
 
   const handleBuildFileMap = async (force = false) => {
-    if (!activeAgent || fileMapBuilding) return
+    if (!activeAgentRun || fileMapBuilding) return
     setFileMapBuilding(true)
-    setFileMapProgressText('Scanning workspace…')
+    setFileMapProgressText('Scanning session workspace…')
     try {
       const reqId = `fmap_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
       const updated = await ipcInvoke('agents:fileMap:build', {
         requestId: reqId,
-        agentId: activeAgent.id,
+        scopeType: 'agent_run',
+        scopeId: activeAgentRun.id,
         force
       })
       setFileMaps(updated)
       const totalMapped = updated.reduce((s, m) => s + m.entries.length, 0)
-      pushToast('ok', `Mapped ${totalMapped} workspace files at $0 to save agent tokens`)
+      pushToast('ok', `Mapped ${totalMapped} files for this session at $0`)
     } catch (e) {
       pushToast('error', (e as Error).message)
     } finally {
       setFileMapBuilding(false)
       setFileMapProgressText(null)
+    }
+  }
+
+  const handleClearFileMap = async (folderPath?: string) => {
+    if (!activeAgentRun || fileMapBuilding) return
+    try {
+      const updated = await ipcInvoke('agents:fileMap:clear', {
+        scopeType: 'agent_run',
+        scopeId: activeAgentRun.id,
+        folderPath
+      })
+      setFileMaps(updated)
+      pushToast('info', 'Cleared isolated file map for this session')
+    } catch (e) {
+      pushToast('error', (e as Error).message)
     }
   }
 
@@ -313,34 +351,42 @@ export function AgentsView() {
 
     const promptToRetry = pendingCloudEscalation.originalPrompt
     const failureContext = pendingCloudEscalation.failureDetails
-    const includeScreen = Boolean(activeAgent.screenWatchEnabled || liveHandsFreeRef.current)
+    const includeScreen = Boolean(sessionScreenWatch)
 
     await executeAgentTurn({
       prompt: promptToRetry,
       includeScreenFrame: includeScreen,
-      screenSourceId: activeAgent.screenSourceId,
+      screenSourceId: sessionScreenSourceId,
       overrideConfigId: chosen.configId,
       overrideModelId: chosen.modelId,
-      escalationContext: failureContext
+      escalationContext: failureContext,
+      liveSpeakOverride: liveHandsFreeRef.current
     })
   }
 
-  // Live Screen Watch HUD periodic preview refresh when Screen Watch is enabled
+  // Live Screen Watch HUD periodic preview refresh ONLY when Screen Watch is enabled for this session
   useEffect(() => {
-    const watching = Boolean(activeAgent?.screenWatchEnabled || liveHandsFree)
+    const watching = Boolean(sessionScreenWatch)
     if (!watching) {
       setLivePreviewFrame(null)
+      setScreenCaptureError(null)
       return
     }
     let cancelled = false
     const grab = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return
       try {
         const frame = await ipcInvoke('screen:capture', {
-          sourceId: activeAgent?.screenSourceId ?? null
+          sourceId: sessionScreenSourceId
         })
-        if (!cancelled) setLivePreviewFrame(frame)
-      } catch {
-        // ignore transient capture errors
+        if (!cancelled) {
+          setLivePreviewFrame(frame)
+          setScreenCaptureError(null)
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setScreenCaptureError((e as Error).message || 'Screen capture unavailable')
+        }
       }
     }
     void grab()
@@ -349,7 +395,20 @@ export function AgentsView() {
       cancelled = true
       clearInterval(timer)
     }
-  }, [activeAgent?.id, activeAgent?.screenWatchEnabled, activeAgent?.screenSourceId, liveHandsFree])
+  }, [activeAgentRun?.id, sessionScreenWatch, sessionScreenSourceId, liveHandsFree])
+
+  const patchActiveSession = useCallback(
+    async (patch: { screenWatchEnabled?: boolean; screenSourceId?: string | null }) => {
+      if (!activeAgent) return
+      let run = activeAgentRun
+      if (!run || run.agentId !== activeAgent.id) {
+        run = await startAgentRun(activeAgent.id)
+      }
+      if (!run) return
+      await updateAgentRun(run.id, patch)
+    },
+    [activeAgent, activeAgentRun, startAgentRun, updateAgentRun]
+  )
 
   const patchActiveAgent = useCallback(
     async (patch: Partial<AgentInput>) => {
@@ -389,44 +448,35 @@ export function AgentsView() {
       if (!clean || !activeAgent) return
       setPromptText('')
 
-      const includeScreen = Boolean(activeAgent.screenWatchEnabled || liveHandsFreeRef.current)
-      const replyText = await executeAgentTurn({
+      const includeScreen = Boolean(sessionScreenWatch)
+      await executeAgentTurn({
         prompt: clean,
         includeScreenFrame: includeScreen,
-        screenSourceId: activeAgent.screenSourceId
+        screenSourceId: sessionScreenSourceId,
+        liveSpeakOverride: liveHandsFreeRef.current
       })
 
-      const shouldSpeak = Boolean(activeAgent.voiceAutoSpeak || liveHandsFreeRef.current)
-      if (replyText && shouldSpeak) {
-        setSpeakingTurnId('live')
-        setSpeakingTurnBuffering(true)
-        speakText(replyText, {
-          voiceId: selectedVoiceId,
-          rate: speechRate,
-          onStart: () => setSpeakingTurnBuffering(false),
-          onEnd: () => {
-            setSpeakingTurnId(null)
-            setSpeakingTurnBuffering(false)
-            if (fromLiveLoop && liveHandsFreeRef.current) {
-              void beginListening(true)
-            }
-          }
-        })
-      } else if (fromLiveLoop && liveHandsFreeRef.current) {
+      // Live streaming TTS already started reading sentence-by-sentence during generation;
+      // wait for any remaining spoken sentence to finish before re-arming the hands-free mic.
+      await waitForStreamingSpeechEnd()
+      if (fromLiveLoop && liveHandsFreeRef.current) {
         void beginListening(true)
       }
     },
-    [activeAgent, executeAgentTurn, selectedVoiceId, speechRate]
+    [activeAgent, executeAgentTurn, sessionScreenWatch, sessionScreenSourceId]
   )
 
   const beginListening = useCallback(
     async (autoSendOnSilence: boolean) => {
       if (recording || transcribing) return
       try {
+        const sttPref = settings.sttProviderId || 'auto'
         const preferredCfg =
-          activeAgent?.configId && activeAgent.configId !== 'auto'
-            ? activeAgent.configId
-            : settings.defaultConfigId
+          sttPref !== 'auto' && sttPref !== 'webspeech'
+            ? sttPref
+            : activeAgent?.configId && activeAgent.configId !== 'auto'
+              ? activeAgent.configId
+              : settings.defaultConfigId
 
         let sessionRefLocal: ActiveVoiceSession | null = null
         const finishAndProcess = async () => {
@@ -460,6 +510,7 @@ export function AgentsView() {
 
         const session = await startVoiceCapture({
           preferredConfigId: preferredCfg,
+          webspeechOnly: sttPref === 'webspeech',
           autoStopOnSilence: autoSendOnSilence,
           onInterimText: (interim) => {
             if (!autoSendOnSilence) setPromptText(interim)
@@ -477,7 +528,15 @@ export function AgentsView() {
         setLiveHandsFree(false)
       }
     },
-    [activeAgent?.configId, settings.defaultConfigId, recording, transcribing, dispatchPrompt, pushToast]
+    [
+      activeAgent?.configId,
+      settings.defaultConfigId,
+      settings.sttProviderId,
+      recording,
+      transcribing,
+      dispatchPrompt,
+      pushToast
+    ]
   )
 
   const stopListeningManual = async (sendImmediately = false) => {
@@ -521,15 +580,15 @@ export function AgentsView() {
       pushToast('error', 'Connect a local or cloud AI provider first.')
       return
     }
-    // Ensure screen watch & computer tools are ready if user wants full multimodal co-pilot
-    if (activeAgent && !activeAgent.screenWatchEnabled) {
-      await patchActiveAgent({ screenWatchEnabled: true, voiceAutoSpeak: true })
+    // Enable voice output for hands-free replies, keeping Screen Watch completely separate
+    if (activeAgent && !activeAgent.voiceAutoSpeak) {
+      await patchActiveAgent({ voiceAutoSpeak: true })
     }
     setLiveHandsFree(true)
     liveHandsFreeRef.current = true
     pushToast(
       'info',
-      'Live Voice + Screen Co-Pilot active — speak naturally; pause to send.'
+      'Live Voice active — speak naturally; pause to send. Toggle Screen Watch separately anytime.'
     )
     void beginListening(true)
   }
@@ -549,15 +608,15 @@ export function AgentsView() {
 
   const captureSingleFrameToAgent = async () => {
     if (!activeAgent) return
-    if (!activeAgent.screenWatchEnabled) {
-      await patchActiveAgent({ screenWatchEnabled: true })
+    if (!sessionScreenWatch) {
+      await patchActiveSession({ screenWatchEnabled: true })
     }
     try {
       const frame = await ipcInvoke('screen:capture', {
-        sourceId: activeAgent.screenSourceId
+        sourceId: sessionScreenSourceId
       })
       setLivePreviewFrame(frame)
-      pushToast('ok', `Watching "${frame.sourceName}" (${frame.width}×${frame.height})`)
+      pushToast('ok', `Watching "${frame.sourceName}" (${frame.width}×${frame.height}) for this session`)
     } catch (e) {
       pushToast('error', (e as Error).message)
     }
@@ -572,6 +631,37 @@ export function AgentsView() {
   )
 
   const turns = activeAgentRun?.turns ?? []
+
+  const copyAgentTurn = (turnId: string, content: string) => {
+    void navigator.clipboard.writeText(content)
+    setCopiedTurnId(turnId)
+    setTimeout(() => setCopiedTurnId((cur) => (cur === turnId ? null : cur)), 1500)
+  }
+
+  const regenerateAgentTurn = async (assistantTurnId: string) => {
+    if (!activeAgent || activeAgentStream) return
+    const targetTurn = turns.find((t) => t.id === assistantTurnId)
+    if (!targetTurn) return
+    const precedingUser = [...turns]
+      .filter((t) => t.role === 'user' && t.seq < targetTurn.seq)
+      .sort((a, b) => b.seq - a.seq)[0]
+    if (!precedingUser) {
+      pushToast('error', 'No preceding prompt found to regenerate.')
+      return
+    }
+    stopSpeaking()
+    setSpeakingTurnId(null)
+    setSpeakingTurnBuffering(false)
+
+    const includeScreen = Boolean(sessionScreenWatch)
+    await executeAgentTurn({
+      prompt: precedingUser.content,
+      includeScreenFrame: includeScreen,
+      screenSourceId: sessionScreenSourceId,
+      replaceFromTurnId: assistantTurnId,
+      liveSpeakOverride: liveHandsFreeRef.current
+    })
+  }
   const isCompactingThisRun = Boolean(
     activeAgentRun && compactingAgentRunId === activeAgentRun.id
   )
@@ -632,12 +722,6 @@ export function AgentsView() {
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1 pl-5 text-[10px] text-[var(--fg-muted)]">
                     <span>{ag.enabledTools.length} tools</span>
-                    {ag.workspaceFolders.length > 0 && (
-                      <span>· {ag.workspaceFolders.length} folder(s)</span>
-                    )}
-                    {ag.screenWatchEnabled && (
-                      <span className="text-[var(--ok)]">· screen</span>
-                    )}
                   </div>
                 </div>
                 <button
@@ -691,7 +775,17 @@ export function AgentsView() {
                       : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]'
                   )}
                 >
-                  <span className="truncate">{r.title}</span>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate">{r.title}</span>
+                    {r.workspaceFolders && r.workspaceFolders.length > 0 && (
+                      <span
+                        title={r.workspaceFolders.join(', ')}
+                        className="shrink-0 font-mono text-[10px] text-[var(--accent)]"
+                      >
+                        [{r.workspaceFolders.length}]
+                      </span>
+                    )}
+                  </div>
                   <button
                     type="button"
                     title="Delete session"
@@ -754,11 +848,11 @@ export function AgentsView() {
 
               {/* Row 2: Multimodal & Safety Controls (compact single-line pills) */}
               <div className="flex flex-wrap items-center gap-1.5">
-                {/* Live Hands-Free Co-Pilot Toggle */}
+                {/* Live Hands-Free Voice Toggle (independent from Screen Watch) */}
                 <button
                   type="button"
                   onClick={() => void toggleLiveCoPilot()}
-                  title="Hands-free loop: listens via mic + watches screen + executes actions + speaks back"
+                  title="Hands-free voice loop: listens via mic, executes actions, and speaks back (Screen Watch is toggled separately)"
                   className={clsx(
                     'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] border px-2.5 text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer',
                     liveHandsFree
@@ -767,27 +861,27 @@ export function AgentsView() {
                   )}
                 >
                   <Radio className={clsx('h-3.25 w-3.25', liveHandsFree && 'animate-pulse')} />
-                  <span>{liveHandsFree ? 'Live Co-Pilot ON' : 'Live Voice + Screen'}</span>
+                  <span>{liveHandsFree ? 'Live Voice ON' : 'Live Voice'}</span>
                 </button>
 
-                {/* Screen Watch Toggle + Source Picker */}
+                {/* Screen Watch Toggle + Source Picker (Session-Scoped) */}
                 <div className="inline-flex shrink-0 items-center rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
                   <button
                     type="button"
                     onClick={() =>
-                      void patchActiveAgent({
-                        screenWatchEnabled: !activeAgent.screenWatchEnabled
+                      void patchActiveSession({
+                        screenWatchEnabled: !sessionScreenWatch
                       })
                     }
-                    title="Send live screen/window frame with agent turns"
+                    title="Send live screen/window frame with turns in this session"
                     className={clsx(
                       'inline-flex h-7 items-center gap-1.5 rounded-l-[7px] px-2 text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer',
-                      activeAgent.screenWatchEnabled
+                      sessionScreenWatch
                         ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                         : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]'
                     )}
                   >
-                    {activeAgent.screenWatchEnabled ? (
+                    {sessionScreenWatch ? (
                       <Monitor className="h-3.25 w-3.25" />
                     ) : (
                       <MonitorOff className="h-3.25 w-3.25" />
@@ -853,7 +947,7 @@ export function AgentsView() {
                       <div>
                         <div className="mb-1 flex items-center justify-between">
                           <label className="text-[10.5px] text-[var(--fg-muted)]">
-                            Voice ({neuralVoices.length + studioVoices.length} human + {voices.length} OS)
+                            Voice ({kokoroVoices.length + neuralVoices.length + studioVoices.length} human + {voices.length} OS)
                           </label>
                           <button
                             type="button"
@@ -868,7 +962,8 @@ export function AgentsView() {
                                   voiceId: selectedVoiceId,
                                   voiceLabel: matched?.label ?? activeVoiceShortName,
                                   rate: speechRate,
-                                  onEnd: () => setPreviewingVoice(false)
+                                  onEnd: () => setPreviewingVoice(false),
+                                  onError: (msg) => pushToast('error', msg)
                                 })
                               }
                             }}
@@ -894,6 +989,18 @@ export function AgentsView() {
                           }}
                           className="h-7.5 text-[11px]"
                         >
+                          <option value="auto">
+                            Automatic (Prefer Local Kokoro → Human Neural)
+                          </option>
+                          {kokoroVoices.length > 0 && (
+                            <optgroup label="Local Kokoro 82M Voices ($0 Docker)">
+                              {kokoroVoices.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {v.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
                           {neuralVoices.length > 0 && (
                             <optgroup label="Human Neural Voices ($0 Free)">
                               {neuralVoices.map((v) => (
@@ -1007,23 +1114,23 @@ export function AgentsView() {
                     Add Code Folder
                   </Button>
 
-                  {activeAgent.workspaceFolders.length === 0 ? (
+                  {sessionFolders.length === 0 ? (
                     <span className="text-[11px] text-[var(--fg-muted)]">
-                      No project folder attached — add a folder so the agent can search, read, and edit your code.
+                      No folder attached to this session — click Add Code Folder to scope a project exclusively to this chat.
                     </span>
                   ) : (
                     <>
-                      {activeAgent.workspaceFolders.map((folder) => (
+                      {sessionFolders.map((folder) => (
                         <span
                           key={folder}
-                          title={folder}
-                          className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg-primary)]"
+                          title={`Attached to this session only: ${folder}`}
+                          className="inline-flex h-6.5 items-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-mono text-[11px] text-[var(--fg-primary)]"
                         >
                           <FolderOpen className="h-3 w-3 text-[var(--accent)]" />
                           <span>{folderBasename(folder)}</span>
                           <button
                             type="button"
-                            title="Detach folder from agent"
+                            title="Detach folder from this session"
                             onClick={() => void removeFolderFromAgent(activeAgent.id, folder)}
                             className="text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
                           >
@@ -1032,19 +1139,14 @@ export function AgentsView() {
                         </span>
                       ))}
 
-                      {/* $0 Free/Local Model Workspace File Mapper Control */}
-                      <div className="inline-flex items-center rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                      {/* $0 Isolated Session File Mapper Control */}
+                      <div className="inline-flex h-6.5 items-center rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
                         <button
                           type="button"
-                          disabled={fileMapBuilding}
-                          onClick={() =>
-                            fileMapTotals.entries > 0
-                              ? setFileMapModalOpen(true)
-                              : void handleBuildFileMap(false)
-                          }
-                          title="Use a $0 free/local model to mark what every file does so coding models skip redundant file reads"
+                          onClick={() => setFileMapModalOpen(true)}
+                          title="Inspect or rebuild this session's isolated $0 Workspace File Map"
                           className={clsx(
-                            'inline-flex h-6 items-center gap-1.5 rounded-l-[6px] px-2 text-[11px] font-medium transition-colors cursor-pointer',
+                            'inline-flex h-full items-center gap-1.5 rounded-l-[6px] px-2.5 text-[11px] font-medium transition-colors cursor-pointer',
                             fileMapTotals.entries > 0 && activeAgent.useFreeFileMap
                               ? 'text-[var(--ok)] hover:bg-[var(--bg-hover)]'
                               : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]'
@@ -1059,16 +1161,16 @@ export function AgentsView() {
                             {fileMapBuilding
                               ? (fileMapProgressText ?? 'Mapping ($0)…')
                               : fileMapTotals.entries > 0
-                                ? `File Map: ${fileMapTotals.indexed}/${fileMapTotals.eligible} ($0)`
-                                : 'Map Files ($0 Free)'}
+                                ? `File Map · ${fileMapTotals.indexed}/${fileMapTotals.eligible}`
+                                : 'File Map ($0)'}
                           </span>
                         </button>
                         <button
                           type="button"
                           disabled={fileMapBuilding}
                           onClick={() => void handleBuildFileMap(false)}
-                          title="Refresh $0 workspace file map for new or modified files"
-                          className="inline-flex h-6 items-center border-l border-[var(--border-hairline)] px-1.5 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer disabled:opacity-40"
+                          title="Sync new or modified files into this session's isolated $0 map"
+                          className="inline-flex h-full items-center border-l border-[var(--border-hairline)] px-1.5 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer disabled:opacity-40"
                         >
                           <RefreshCw className={clsx('h-2.75 w-2.75', fileMapBuilding && 'animate-spin')} />
                         </button>
@@ -1077,22 +1179,37 @@ export function AgentsView() {
                   )}
                 </div>
 
-                {livePreviewFrame && (activeAgent.screenWatchEnabled || liveHandsFree) && (
+                {screenCaptureError && sessionScreenWatch ? (
                   <button
                     type="button"
-                    onClick={() => setZoomedImageBase64(livePreviewFrame.dataBase64)}
-                    title="Click to inspect live Screen Watch frame"
-                    className="inline-flex items-center gap-2 rounded-[6px] border border-[var(--ok)]/35 bg-[var(--ok-soft)] px-2 py-0.5 text-[11px] text-[var(--ok)] cursor-pointer"
+                    onClick={() => void openScreenSourcePicker()}
+                    title={`${screenCaptureError} — click to re-select display or window`}
+                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-2 py-0.5 text-[11px] text-[var(--warn)] cursor-pointer"
                   >
-                    <img
-                      src={`data:image/jpeg;base64,${livePreviewFrame.dataBase64}`}
-                      alt="Live screen watch"
-                      className="h-4.5 w-8 rounded-[3px] object-cover"
-                    />
-                    <span className="max-w-36 truncate font-medium">
-                      Watching: {livePreviewFrame.sourceName}
+                    <AlertTriangle className="h-3 w-3 shrink-0" />
+                    <span className="max-w-44 truncate font-medium">
+                      Screen Watch paused · Select source
                     </span>
                   </button>
+                ) : (
+                  livePreviewFrame &&
+                  sessionScreenWatch && (
+                    <button
+                      type="button"
+                      onClick={() => setZoomedImageBase64(livePreviewFrame.dataBase64)}
+                      title="Click to inspect live Screen Watch frame"
+                      className="inline-flex items-center gap-2 rounded-[6px] border border-[var(--ok)]/35 bg-[var(--ok-soft)] px-2 py-0.5 text-[11px] text-[var(--ok)] cursor-pointer"
+                    >
+                      <img
+                        src={`data:image/jpeg;base64,${livePreviewFrame.dataBase64}`}
+                        alt="Live screen watch"
+                        className="h-4.5 w-8 rounded-[3px] object-cover"
+                      />
+                      <span className="max-w-36 truncate font-medium">
+                        Watching: {livePreviewFrame.sourceName}
+                      </span>
+                    </button>
+                  )
                 )}
               </div>
             </header>
@@ -1129,9 +1246,9 @@ export function AgentsView() {
                           1. Attach Code Folder
                         </div>
                         <p className="mt-0.5 text-[11px] text-[var(--fg-muted)]">
-                          {activeAgent.workspaceFolders.length > 0
-                            ? `${activeAgent.workspaceFolders.length} folder(s) ready`
-                            : 'Grant scoped access to your repository'}
+                          {sessionFolders.length > 0
+                            ? `${sessionFolders.length} folder(s) attached to this session`
+                            : 'Scope a repository exclusively to this session'}
                         </p>
                       </div>
                     </button>
@@ -1198,7 +1315,7 @@ export function AgentsView() {
                       {turn.role === 'user' ? (
                         <div className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5">
                           <div className="flex items-start justify-between gap-3">
-                            <div className="text-[13px] whitespace-pre-wrap text-[var(--fg-primary)]">
+                            <div className="lokos-prose whitespace-pre-wrap text-[var(--fg-primary)]">
                               {turn.content}
                             </div>
                             {turn.screenshotData && (
@@ -1218,9 +1335,9 @@ export function AgentsView() {
                           </div>
                         </div>
                       ) : (
-                        <div className="space-y-2.5 pl-1">
-                          <div className="flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
-                            <div className="flex items-center gap-1.5">
+                        <div className="group space-y-2.5 pl-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fg-muted)]">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <Bot className="h-3.5 w-3.5 text-[var(--accent)]" />
                               <span className="font-medium text-[var(--fg-secondary)]">
                                 {activeAgent.name}
@@ -1230,52 +1347,90 @@ export function AgentsView() {
                                   · {turn.providerName} / {turn.modelId}
                                 </span>
                               )}
-                              {turn.latencyMs !== null && (
-                                <span className="font-mono">· {turn.latencyMs}ms</span>
+                              {turn.locality && (
+                                <Badge tone={turn.locality === 'local' ? 'ok' : 'accent'}>
+                                  {turn.locality}
+                                </Badge>
                               )}
                             </div>
 
-                            {turn.content && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (speakingTurnId === turn.id) {
-                                    stopSpeaking()
-                                    setSpeakingTurnId(null)
-                                    setSpeakingTurnBuffering(false)
-                                  } else {
-                                    setSpeakingTurnId(turn.id)
-                                    setSpeakingTurnBuffering(true)
-                                    speakText(turn.content, {
-                                      voiceId: selectedVoiceId,
-                                      rate: speechRate,
-                                      onStart: () => setSpeakingTurnBuffering(false),
-                                      onEnd: () => {
+                            <div className="flex items-center gap-2 opacity-80 transition-opacity duration-120 group-hover:opacity-100">
+                              <span className="font-mono text-[10.5px] text-[var(--fg-muted)] tabular-nums">
+                                {turn.latencyMs !== null ? `${turn.latencyMs}ms · ` : ''}
+                                {turn.outputTokens !== null && turn.outputTokens !== undefined
+                                  ? `${turn.inputTokens ?? '?'}→${turn.outputTokens}t · `
+                                  : ''}
+                                {turn.estimatedCostUsd !== null &&
+                                turn.estimatedCostUsd !== undefined
+                                  ? `~${formatUsd(turn.estimatedCostUsd)} · `
+                                  : ''}
+                                <RelativeAge timestamp={turn.createdAt} />
+                              </span>
+                              <div className="flex items-center gap-0.5">
+                                {turn.content && (
+                                  <IconButton
+                                    size="sm"
+                                    title={
+                                      speakingTurnId === turn.id
+                                        ? speakingTurnBuffering
+                                          ? 'Buffering speech… (click to cancel)'
+                                          : 'Stop speaking'
+                                        : 'Read response aloud'
+                                    }
+                                    onClick={() => {
+                                      if (speakingTurnId === turn.id) {
+                                        stopSpeaking()
                                         setSpeakingTurnId(null)
                                         setSpeakingTurnBuffering(false)
+                                      } else {
+                                        setSpeakingTurnId(turn.id)
+                                        setSpeakingTurnBuffering(true)
+                                        speakText(turn.content, {
+                                          sourceId: turn.id,
+                                          voiceId: selectedVoiceId,
+                                          rate: speechRate,
+                                          onStart: () => setSpeakingTurnBuffering(false),
+                                          onEnd: () => {
+                                            setSpeakingTurnId(null)
+                                            setSpeakingTurnBuffering(false)
+                                          }
+                                        })
                                       }
-                                    })
-                                  }
-                                }}
-                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
-                              >
-                                {speakingTurnId === turn.id ? (
-                                  speakingTurnBuffering ? (
-                                    <>
-                                      <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" /> Buffering…
-                                    </>
-                                  ) : (
-                                    <>
-                                      <VolumeX className="h-3 w-3 text-[var(--violet)]" /> Stop
-                                    </>
-                                  )
-                                ) : (
-                                  <>
-                                    <Volume2 className="h-3 w-3" /> Speak
-                                  </>
+                                    }}
+                                  >
+                                    {speakingTurnId === turn.id ? (
+                                      speakingTurnBuffering ? (
+                                        <Loader2 className="h-3.25 w-3.25 animate-spin text-[var(--accent)]" />
+                                      ) : (
+                                        <VolumeX className="h-3.25 w-3.25 text-[var(--violet)]" />
+                                      )
+                                    ) : (
+                                      <Volume2 className="h-3.25 w-3.25" />
+                                    )}
+                                  </IconButton>
                                 )}
-                              </button>
-                            )}
+                                <IconButton
+                                  size="sm"
+                                  title="Copy response"
+                                  onClick={() => copyAgentTurn(turn.id, turn.content)}
+                                >
+                                  {copiedTurnId === turn.id ? (
+                                    <Check className="h-3.25 w-3.25 text-[var(--ok)]" />
+                                  ) : (
+                                    <Copy className="h-3.25 w-3.25" />
+                                  )}
+                                </IconButton>
+                                {!activeAgentStream && (
+                                  <IconButton
+                                    size="sm"
+                                    title="Regenerate with active model"
+                                    onClick={() => void regenerateAgentTurn(turn.id)}
+                                  >
+                                    <RefreshCw className="h-3.25 w-3.25" />
+                                  </IconButton>
+                                )}
+                              </div>
+                            </div>
                           </div>
 
                           {/* Tool Execution Traces */}
@@ -1292,12 +1447,103 @@ export function AgentsView() {
                           )}
 
                           {turn.errorMessage ? (
-                            <div className="rounded-[8px] border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]">
-                              {turn.errorMessage}
+                            <div className="flex items-center justify-between gap-3 rounded-[8px] border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]">
+                              <span>{turn.errorMessage}</span>
+                              {!activeAgentStream && (
+                                <Button
+                                  size="xs"
+                                  variant="secondary"
+                                  onClick={() => void regenerateAgentTurn(turn.id)}
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                  Retry
+                                </Button>
+                              )}
                             </div>
                           ) : (
-                            turn.content && <MarkdownMessage content={turn.content} />
+                            turn.content && (
+                              <MarkdownMessage content={turn.content} ttsSourceId={turn.id} />
+                            )
                           )}
+
+                          {/* Bottom Telemetry + Actions Bar */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-1.5 opacity-80 transition-opacity duration-120 group-hover:opacity-100">
+                            <span className="font-mono text-[10.5px] text-[var(--fg-muted)] tabular-nums">
+                              {turn.latencyMs !== null ? `${turn.latencyMs}ms · ` : ''}
+                              {turn.outputTokens !== null && turn.outputTokens !== undefined
+                                ? `${turn.inputTokens ?? '?'}→${turn.outputTokens}t · `
+                                : ''}
+                              {turn.estimatedCostUsd !== null &&
+                              turn.estimatedCostUsd !== undefined
+                                ? `~${formatUsd(turn.estimatedCostUsd)} · `
+                                : ''}
+                              <RelativeAge timestamp={turn.createdAt} />
+                            </span>
+                            <div className="flex items-center gap-0.5">
+                              {turn.content && (
+                                <IconButton
+                                  size="sm"
+                                  title={
+                                    speakingTurnId === turn.id
+                                      ? speakingTurnBuffering
+                                        ? 'Buffering speech… (click to cancel)'
+                                        : 'Stop speaking'
+                                      : 'Read response aloud'
+                                  }
+                                  onClick={() => {
+                                    if (speakingTurnId === turn.id) {
+                                      stopSpeaking()
+                                      setSpeakingTurnId(null)
+                                      setSpeakingTurnBuffering(false)
+                                    } else {
+                                      setSpeakingTurnId(turn.id)
+                                      setSpeakingTurnBuffering(true)
+                                      speakText(turn.content, {
+                                        sourceId: turn.id,
+                                        voiceId: selectedVoiceId,
+                                        rate: speechRate,
+                                        onStart: () => setSpeakingTurnBuffering(false),
+                                        onEnd: () => {
+                                          setSpeakingTurnId(null)
+                                          setSpeakingTurnBuffering(false)
+                                        }
+                                      })
+                                    }
+                                  }}
+                                >
+                                  {speakingTurnId === turn.id ? (
+                                    speakingTurnBuffering ? (
+                                      <Loader2 className="h-3.25 w-3.25 animate-spin text-[var(--accent)]" />
+                                    ) : (
+                                      <VolumeX className="h-3.25 w-3.25 text-[var(--violet)]" />
+                                    )
+                                  ) : (
+                                    <Volume2 className="h-3.25 w-3.25" />
+                                  )}
+                                </IconButton>
+                              )}
+                              <IconButton
+                                size="sm"
+                                title="Copy response"
+                                onClick={() => copyAgentTurn(turn.id, turn.content)}
+                              >
+                                {copiedTurnId === turn.id ? (
+                                  <Check className="h-3.25 w-3.25 text-[var(--ok)]" />
+                                ) : (
+                                  <Copy className="h-3.25 w-3.25" />
+                                )}
+                              </IconButton>
+                              {!activeAgentStream && (
+                                <IconButton
+                                  size="sm"
+                                  title="Regenerate with active model"
+                                  onClick={() => void regenerateAgentTurn(turn.id)}
+                                >
+                                  <RefreshCw className="h-3.25 w-3.25" />
+                                </IconButton>
+                              )}
+                            </div>
+                          </div>
                         </div>
                       )}
 
@@ -1445,12 +1691,45 @@ export function AgentsView() {
                       </div>
 
                       <div className="space-y-2.5 pl-1">
-                        <div className="flex items-center gap-2 text-[11.5px] text-[var(--fg-secondary)]">
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                          <span>{activeAgent.name} working…</span>
-                          <span className="text-[10.5px] text-[var(--fg-muted)]">
-                            (Emergency Stop: Ctrl+Shift+.)
-                          </span>
+                        <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--fg-secondary)]">
+                          <div className="flex items-center gap-2">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                            <span>{activeAgent.name} working…</span>
+                            <span className="text-[10.5px] text-[var(--fg-muted)]">
+                              (Emergency Stop: Ctrl+Shift+.)
+                            </span>
+                          </div>
+                          <IconButton
+                            size="sm"
+                            title={
+                              getActiveStreamingSpeech(activeAgentStream.runRequestId)
+                                ? 'Stop live reading'
+                                : 'Read aloud while generating'
+                            }
+                            onClick={() => {
+                              const existing = getActiveStreamingSpeech(
+                                activeAgentStream.runRequestId
+                              )
+                              if (existing) {
+                                existing.cancel()
+                              } else {
+                                const ctl = beginStreamingSpeech({
+                                  key: activeAgentStream.runRequestId,
+                                  sourceId: 'live_agent',
+                                  voiceId: selectedVoiceId,
+                                  rate: speechRate,
+                                  onError: (msg) => pushToast('error', msg)
+                                })
+                                if (activeAgentStream.text) ctl.update(activeAgentStream.text)
+                              }
+                            }}
+                          >
+                            {getActiveStreamingSpeech(activeAgentStream.runRequestId) ? (
+                              <VolumeX className="h-3.25 w-3.25 text-[var(--violet)]" />
+                            ) : (
+                              <Volume2 className="h-3.25 w-3.25" />
+                            )}
+                          </IconButton>
                         </div>
 
                         {activeAgentStream.traces.length > 0 && (
@@ -1518,6 +1797,8 @@ export function AgentsView() {
                               /<(?:lokos_)?tool_call>[\s\S]*$/i,
                               ''
                             )}
+                            streaming
+                            ttsSourceId="live_agent"
                           />
                         )}
                       </div>
@@ -1598,7 +1879,7 @@ export function AgentsView() {
                     }}
                     placeholder={
                       liveHandsFree
-                        ? 'Live Voice + Screen Co-Pilot is listening — or type a command…'
+                        ? 'Live Voice is listening — or type a command…'
                         : `Ask ${activeAgent.name} to edit code, watch your screen, or open/control apps…`
                     }
                     className="block max-h-44 w-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[13.5px] leading-[1.55] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
@@ -1632,8 +1913,8 @@ export function AgentsView() {
 
                       <IconButton
                         size="sm"
-                        active={activeAgent.screenWatchEnabled}
-                        title="Capture & watch screen frame"
+                        active={sessionScreenWatch}
+                        title="Capture & watch screen frame for this session"
                         onClick={() => void captureSingleFrameToAgent()}
                       >
                         <Camera className="h-3.75 w-3.75" />
@@ -1722,13 +2003,13 @@ export function AgentsView() {
           ) : (
             <div className="grid max-h-96 grid-cols-1 gap-2.5 overflow-y-auto sm:grid-cols-2 md:grid-cols-3">
               {screenSources.map((src) => {
-                const selected = activeAgent.screenSourceId === src.id
+                const selected = sessionScreenSourceId === src.id
                 return (
                   <button
                     key={src.id}
                     type="button"
                     onClick={async () => {
-                      await patchActiveAgent({
+                      await patchActiveSession({
                         screenWatchEnabled: true,
                         screenSourceId: src.id
                       })
@@ -1761,106 +2042,22 @@ export function AgentsView() {
       )}
 
       {/* ====================================================================
-          MODAL: $0 FREE/LOCAL WORKSPACE FILE MAP INSPECTOR
+          MODAL: $0 ISOLATED SESSION FILE MAP INSPECTOR
           ==================================================================== */}
       {fileMapModalOpen && activeAgent && (
-        <Modal
-          open
+        <WorkspaceFileMapModal
+          open={fileMapModalOpen}
           onClose={() => setFileMapModalOpen(false)}
-          width="xl"
-          title={`Workspace File Map — ${activeAgent.name}`}
-          subtitle="Pre-indexed using $0 free/local models (or static header scan) so coding models immediately know what every file does without wasting tokens."
-          footer={
-            <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[11.5px] text-[var(--fg-secondary)]">
-                <Switch
-                  checked={activeAgent.useFreeFileMap}
-                  onChange={(next) => void patchActiveAgent({ useFreeFileMap: next })}
-                  label="Inject $0 File Map into agent instructions"
-                />
-                <span>Inject $0 File Map into agent prompt</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={fileMapBuilding}
-                  onClick={() => void handleBuildFileMap(true)}
-                >
-                  <RefreshCw className={clsx('h-3.5 w-3.5', fileMapBuilding && 'animate-spin')} />
-                  {fileMapBuilding ? 'Mapping…' : 'Re-index All ($0)'}
-                </Button>
-                <Button size="sm" variant="primary" onClick={() => setFileMapModalOpen(false)}>
-                  Done
-                </Button>
-              </div>
-            </div>
-          }
-        >
-          <div className="space-y-3 text-[12px]">
-            <Input
-              value={fileMapFilter}
-              onChange={(e) => setFileMapFilter(e.target.value)}
-              placeholder="Filter mapped files by path or purpose…"
-            />
-
-            <div className="max-h-[55vh] space-y-3 overflow-y-auto pr-1">
-              {fileMaps.map((fm) => {
-                const q = fileMapFilter.trim().toLowerCase()
-                const filtered = q
-                  ? fm.entries.filter(
-                      (e) =>
-                        e.relPath.toLowerCase().includes(q) ||
-                        e.purpose.toLowerCase().includes(q)
-                    )
-                  : fm.entries
-                return (
-                  <div
-                    key={fm.folderPath}
-                    className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3"
-                  >
-                    <div className="mb-2 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 font-mono text-[11.5px] font-semibold text-[var(--fg-primary)]">
-                        <FolderOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        <span>{fm.folderName}</span>
-                        <span className="text-[10.5px] font-normal text-[var(--fg-muted)]">
-                          ({fm.indexedCount}/{fm.totalEligibleCount} fresh)
-                        </span>
-                      </div>
-                      {fm.entries[0]?.indexedByModel && (
-                        <Badge tone="ok">{fm.entries[0].indexedByModel}</Badge>
-                      )}
-                    </div>
-
-                    {filtered.length === 0 ? (
-                      <p className="py-3 text-[11.5px] text-[var(--fg-muted)]">
-                        {fm.entries.length === 0
-                          ? 'No files mapped yet — click "Re-index All ($0)" to map this folder.'
-                          : 'No files match your filter.'}
-                      </p>
-                    ) : (
-                      <div className="divide-y divide-[var(--border-hairline)]">
-                        {filtered.map((entry) => (
-                          <div
-                            key={`${fm.folderPath}:${entry.relPath}`}
-                            className="flex flex-col gap-0.5 py-1.5 sm:flex-row sm:items-baseline sm:gap-3"
-                          >
-                            <span className="shrink-0 font-mono text-[11px] font-medium text-[var(--accent)]">
-                              {entry.relPath}
-                            </span>
-                            <span className="text-[11.5px] text-[var(--fg-secondary)]">
-                              {entry.purpose}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        </Modal>
+          scopeType="agent_run"
+          scopeTitle={activeAgentRun?.title ?? activeAgent.name}
+          fileMaps={fileMaps}
+          building={fileMapBuilding}
+          progressText={fileMapProgressText}
+          injectEnabled={activeAgent.useFreeFileMap}
+          onToggleInject={(next) => void patchActiveAgent({ useFreeFileMap: next })}
+          onRebuild={(force) => void handleBuildFileMap(force)}
+          onClear={(folderPath) => void handleClearFileMap(folderPath)}
+        />
       )}
 
       {/* ====================================================================
@@ -2175,48 +2372,14 @@ function AgentEditorModal({
           />
         </div>
 
-        {/* Workspace Folders */}
-        <div className="space-y-2 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="font-medium text-[var(--fg-primary)]">
-                Permitted Workspace Code Folders
-              </div>
-              <p className="text-[11px] text-[var(--fg-muted)]">
-                File read/write/command tools are strictly sandboxed to these directories.
-              </p>
-            </div>
-            <Button size="xs" variant="secondary" onClick={() => void pickFolder()}>
-              <FolderPlus className="h-3.25 w-3.25" />
-              Add Folder
-            </Button>
+        {/* Session-Scoped Workspace Folders Note */}
+        <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 text-[11.5px] text-[var(--fg-secondary)]">
+          <div className="font-medium text-[var(--fg-primary)]">
+            Per-Session Working Folders &amp; Screen Watch
           </div>
-
-          {draft.workspaceFolders.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {draft.workspaceFolders.map((f) => (
-                <span
-                  key={f}
-                  className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono text-[11px]"
-                >
-                  <FolderOpen className="h-3 w-3 text-[var(--accent)]" />
-                  <span>{f}</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraft((d) => ({
-                        ...d,
-                        workspaceFolders: d.workspaceFolders.filter((x) => x !== f)
-                      }))
-                    }
-                    className="text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
+          <p className="mt-0.5 text-[11px] text-[var(--fg-muted)]">
+            Working folders, `$0` File Maps, and Screen Watch targets are scoped individually to each session (via <strong>Add Code Folder</strong> and <strong>Screen Watch</strong> in the session header) so projects never leak globally across unrelated chats.
+          </p>
         </div>
 
         {/* Token Optimization & Tiered Cloud Escalation Policy */}

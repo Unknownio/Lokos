@@ -1,176 +1,199 @@
-import type { MessageDTO } from '@shared/types'
-import { useEffect, useMemo, useState } from 'react'
-import { Badge, StatusDot, formatRelativeTime } from '../components/ui'
+import { formatUsd } from '@shared/model-pricing'
+import type { AnalyticsSummaryDTO } from '@shared/types'
+import clsx from 'clsx'
+import { RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Badge, Button, StatusDot, formatRelativeTime } from '../components/ui'
 import { ipcInvoke } from '../lib/ipc-client'
 import { useAppStore } from '../store/app-store'
 
-/**
- * Analytics & Telemetry Workspace (Section 9)
- * Computes honest, strictly un-fabricated usage, token, latency, cost and
- * local-vs-cloud metrics from persisted conversations, comparison runs and audit events.
- */
+const EMPTY_SUMMARY: AnalyticsSummaryDTO = {
+  totalRequests: 0,
+  failedRequests: 0,
+  localRequests: 0,
+  cloudRequests: 0,
+  totalInputTokens: 0,
+  totalOutputTokens: 0,
+  avgLatencyMs: null,
+  localTrackedCostUsd: 0,
+  providerBilledUsd: null,
+  effectiveTotalCostUsd: 0,
+  providerBilling: [],
+  bySource: {
+    chatCostUsd: 0,
+    chatCalls: 0,
+    agentsCostUsd: 0,
+    agentsCalls: 0,
+    arenaCostUsd: 0,
+    arenaCalls: 0,
+    backgroundCostUsd: 0,
+    backgroundCalls: 0
+  },
+  modelRows: []
+}
+
 export function AnalyticsView() {
   const providers = useAppStore((s) => s.providers)
   const conversations = useAppStore((s) => s.conversations)
   const comparisonRuns = useAppStore((s) => s.comparisonRuns)
+  const agentRuns = useAppStore((s) => s.agentRuns)
   const activity = useAppStore((s) => s.activity)
 
-  const [assistantTurns, setAssistantTurns] = useState<MessageDTO[]>([])
+  const [summary, setSummary] = useState<AnalyticsSummaryDTO>(EMPTY_SUMMARY)
+  const [refreshing, setRefreshing] = useState(false)
+
+  const loadSummary = useCallback(async (refreshBilling = false) => {
+    if (refreshBilling) setRefreshing(true)
+    try {
+      const res = await ipcInvoke('analytics:summary', { refreshBilling })
+      setSummary(res)
+    } catch {
+      // keep previous summary on transient error
+    } finally {
+      if (refreshBilling) setRefreshing(false)
+    }
+  }, [])
 
   useEffect(() => {
-    let cancelled = false
-    const loadTurns = async () => {
-      const details = await Promise.all(
-        conversations.slice(0, 50).map((c) =>
-          ipcInvoke('conversations:get', { id: c.id }).catch(() => null)
-        )
-      )
-      if (cancelled) return
-      const turns = details
-        .filter((d): d is NonNullable<typeof d> => d !== null)
-        .flatMap((d) => d.messages.filter((m) => m.role === 'assistant'))
-      setAssistantTurns(turns)
-    }
-    void loadTurns()
-    return () => {
-      cancelled = true
-    }
-  }, [conversations])
-
-  const stats = useMemo(() => {
-    const cmpResults = comparisonRuns.flatMap((r) => r.results)
-    const allSamples = [
-      ...assistantTurns.map((m) => ({
-        providerName: m.providerName ?? 'Unknown',
-        modelId: m.modelId ?? 'unknown',
-        locality: m.locality ?? 'local',
-        status: m.status,
-        inTok: m.inputTokens ?? 0,
-        outTok: m.outputTokens ?? 0,
-        cost: m.estimatedCostUsd,
-        latency: m.latencyMs
-      })),
-      ...cmpResults.map((r) => ({
-        providerName: r.providerName,
-        modelId: r.modelId,
-        locality: r.locality,
-        status: r.status,
-        inTok: r.inputTokens ?? 0,
-        outTok: r.outputTokens ?? 0,
-        cost: r.estimatedCostUsd,
-        latency: r.latencyMs
-      }))
-    ]
-
-    const totalRequests = allSamples.length
-    const failedRequests = allSamples.filter((s) => s.status === 'error').length
-    const localRequests = allSamples.filter((s) => s.locality === 'local').length
-    const cloudRequests = allSamples.filter((s) => s.locality === 'cloud').length
-    const totalInTokens = allSamples.reduce((a, s) => a + s.inTok, 0)
-    const totalOutTokens = allSamples.reduce((a, s) => a + s.outTok, 0)
-    const pricedSamples = allSamples.filter((s) => s.cost !== null)
-    const estimatedUsd = pricedSamples.reduce((a, s) => a + (s.cost ?? 0), 0)
-
-    const latencies = allSamples
-      .map((s) => s.latency)
-      .filter((l): l is number => l !== null && l > 0)
-    const avgLatencyMs =
-      latencies.length > 0
-        ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
-        : null
-
-    const byModel = new Map<
-      string,
-      { modelId: string; providerName: string; locality: 'local' | 'cloud'; count: number; tokens: number; avgMs: number | null }
-    >()
-    for (const s of allSamples) {
-      const key = `${s.providerName}::${s.modelId}`
-      const cur = byModel.get(key) ?? {
-        modelId: s.modelId,
-        providerName: s.providerName,
-        locality: s.locality,
-        count: 0,
-        tokens: 0,
-        avgMs: null
-      }
-      cur.count += 1
-      cur.tokens += s.inTok + s.outTok
-      if (s.latency !== null) {
-        cur.avgMs = cur.avgMs === null ? s.latency : Math.round((cur.avgMs + s.latency) / 2)
-      }
-      byModel.set(key, cur)
-    }
-
-    const modelRows = [...byModel.values()].sort((a, b) => b.count - a.count)
-
-    return {
-      totalRequests,
-      failedRequests,
-      localRequests,
-      cloudRequests,
-      totalInTokens,
-      totalOutTokens,
-      estimatedUsd,
-      hasPricedCloud: pricedSamples.length > 0,
-      avgLatencyMs,
-      modelRows
-    }
-  }, [assistantTurns, comparisonRuns])
+    void loadSummary(false)
+  }, [loadSummary, conversations.length, comparisonRuns.length, agentRuns.length, activity.length])
 
   const localPct =
-    stats.totalRequests > 0 ? Math.round((stats.localRequests / stats.totalRequests) * 100) : 0
-  const maxModelCount = stats.modelRows[0]?.count ?? 1
+    summary.totalRequests > 0
+      ? Math.round((summary.localRequests / summary.totalRequests) * 100)
+      : 0
+  const maxModelCount = Math.max(1, ...summary.modelRows.map((r) => r.count))
 
   return (
     <div className="mx-auto max-w-[1160px] space-y-6 p-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-[16px] font-semibold tracking-tight">Usage &amp; Performance Telemetry</h1>
+          <h1 className="text-[16px] font-semibold tracking-tight">
+            Usage, Billing &amp; Performance Telemetry
+          </h1>
           <p className="text-[12.5px] text-[var(--fg-muted)]">
-            Strictly derived from local SQLite records. Costs reflect provider-reported token pricing (never estimated when unreported).
+            Aggregates every AI Chat turn, multi-step Agent run, Model Arena comparison, and background job — plus live verified provider billing where supported.
           </p>
         </div>
-        <span className="font-mono text-[11px] text-[var(--fg-muted)]">
-          {providers.length} configured provider{providers.length === 1 ? '' : 's'}
-        </span>
+        <div className="flex items-center gap-2.5">
+          <span className="font-mono text-[11px] text-[var(--fg-muted)]">
+            {providers.length} configured provider{providers.length === 1 ? '' : 's'}
+          </span>
+          <Button
+            size="xs"
+            variant="secondary"
+            disabled={refreshing}
+            onClick={() => void loadSummary(true)}
+          >
+            <RefreshCw className={clsx('h-3 w-3', refreshing && 'animate-spin')} />
+            Sync Cost &amp; Billing
+          </Button>
+        </div>
       </div>
 
-      {/* Restrained Numerical Strip */}
+      {/* Top Numerical Strip */}
       <div className="grid grid-cols-2 gap-px overflow-hidden rounded-[9px] border border-[var(--border-subtle)] bg-[var(--border-hairline)] sm:grid-cols-5">
         <MetricCell
           label="Total Generations"
-          value={String(stats.totalRequests)}
-          sub={`${stats.failedRequests} failed`}
+          value={String(summary.totalRequests)}
+          sub={`${summary.failedRequests} failed`}
         />
         <MetricCell
           label="Tokens (In / Out)"
-          value={(stats.totalInTokens + stats.totalOutTokens).toLocaleString()}
-          sub={`${stats.totalInTokens.toLocaleString()} → ${stats.totalOutTokens.toLocaleString()}`}
+          value={(summary.totalInputTokens + summary.totalOutputTokens).toLocaleString()}
+          sub={`${summary.totalInputTokens.toLocaleString()} → ${summary.totalOutputTokens.toLocaleString()}`}
         />
         <MetricCell
           label="Avg Response Time"
-          value={stats.avgLatencyMs !== null ? `${stats.avgLatencyMs} ms` : '—'}
-          sub="completed turns"
+          value={summary.avgLatencyMs !== null ? `${summary.avgLatencyMs} ms` : '—'}
+          sub="completed calls"
         />
         <MetricCell
           label="Estimated API Cost"
-          value={stats.hasPricedCloud ? `$${stats.estimatedUsd.toFixed(5)}` : '$0.00'}
-          sub="provider-reported only"
+          value={formatUsd(summary.effectiveTotalCostUsd)}
+          sub={
+            summary.providerBilledUsd !== null
+              ? `verified key spend (${formatUsd(summary.localTrackedCostUsd)} local)`
+              : 'chat + agents + arena'
+          }
         />
         <MetricCell
           label="Local vs. Cloud"
-          value={stats.totalRequests > 0 ? `${localPct}% Local` : '—'}
-          sub={`${stats.localRequests} local · ${stats.cloudRequests} cloud`}
+          value={summary.totalRequests > 0 ? `${localPct}% Local` : '—'}
+          sub={`${summary.localRequests} local · ${summary.cloudRequests} cloud`}
+        />
+      </div>
+
+      {/* Verified Provider Key Billing (e.g. OpenRouter real account spend) */}
+      {summary.providerBilling.length > 0 && (
+        <div className="space-y-2.5 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-[12.5px] font-medium text-[var(--fg-primary)]">
+              Verified Provider Account Spend
+            </span>
+            <Badge tone="accent">Live API Key Balance</Badge>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {summary.providerBilling.map((b) => (
+              <div
+                key={b.configId}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3.5 py-2.5 text-[12px]"
+              >
+                <div>
+                  <div className="font-medium text-[var(--fg-primary)]">{b.providerName}</div>
+                  <div className="font-mono text-[10.5px] text-[var(--fg-muted)]">
+                    {b.usageDailyUsd !== null ? `Today ${formatUsd(b.usageDailyUsd)}` : ''}
+                    {b.usageMonthlyUsd !== null ? ` · Month ${formatUsd(b.usageMonthlyUsd)}` : ''}
+                    {b.limitRemainingUsd !== null
+                      ? ` · Remaining ${formatUsd(b.limitRemainingUsd)}`
+                      : b.limitUsd === null
+                        ? ' · No credit cap'
+                        : ''}
+                  </div>
+                </div>
+                <div className="text-right font-mono">
+                  <div className="text-[15px] font-semibold text-[var(--fg-primary)] tabular-nums">
+                    {formatUsd(b.usageUsd)}
+                  </div>
+                  <div className="text-[10px] text-[var(--fg-muted)]">total billed</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Workspace Cost Breakdown */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <WorkspaceCostCard
+          title="AI Chat"
+          calls={summary.bySource.chatCalls}
+          costUsd={summary.bySource.chatCostUsd}
+        />
+        <WorkspaceCostCard
+          title="Autonomous Agents"
+          calls={summary.bySource.agentsCalls}
+          costUsd={summary.bySource.agentsCostUsd}
+        />
+        <WorkspaceCostCard
+          title="Model Arena"
+          calls={summary.bySource.arenaCalls}
+          costUsd={summary.bySource.arenaCostUsd}
+        />
+        <WorkspaceCostCard
+          title="Background (Map / Memory)"
+          calls={summary.bySource.backgroundCalls}
+          costUsd={summary.bySource.backgroundCostUsd}
         />
       </div>
 
       {/* Local vs Cloud Split Bar */}
-      {stats.totalRequests > 0 && (
+      {summary.totalRequests > 0 && (
         <div className="space-y-2 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <div className="flex items-center justify-between text-[12px]">
             <span className="font-medium">Execution Locality Distribution</span>
             <span className="font-mono text-[11px] text-[var(--fg-muted)] tabular-nums">
-              {stats.localRequests} local / {stats.cloudRequests} cloud
+              {summary.localRequests} local / {summary.cloudRequests} cloud
             </span>
           </div>
           <div className="flex h-2 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
@@ -190,43 +213,56 @@ export function AnalyticsView() {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
         <div className="overflow-hidden rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:col-span-3">
           <div className="border-b border-[var(--border-hairline)] px-4 py-2.5 text-[12.5px] font-medium">
-            Model Usage &amp; Latency Distribution
+            Model Usage, Cost &amp; Latency Distribution
           </div>
-          {stats.modelRows.length === 0 ? (
+          {summary.modelRows.length === 0 ? (
             <p className="px-4 py-8 text-center text-[12px] text-[var(--fg-muted)]">
-              No model generations recorded yet. Start a conversation or Model Arena run to populate telemetry.
+              No model generations recorded yet. Start a conversation, Agent task, or Model Arena run to populate telemetry.
             </p>
           ) : (
             <div className="divide-y divide-[var(--border-hairline)]">
-              {stats.modelRows.map((row) => (
-                <div key={`${row.providerName}::${row.modelId}`} className="space-y-1.5 px-4 py-2.5 text-[12px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="truncate font-mono font-medium text-[var(--fg-primary)]">
-                        {row.modelId}
+              {summary.modelRows.map((row) => {
+                const totalTok = row.inputTokens + row.outputTokens
+                return (
+                  <div
+                    key={`${row.providerName}::${row.modelId}`}
+                    className="space-y-1.5 px-4 py-2.5 text-[12px]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-mono font-medium text-[var(--fg-primary)]">
+                          {row.modelId}
+                        </span>
+                        <span className="truncate text-[11px] text-[var(--fg-muted)]">
+                          {row.providerName}
+                        </span>
+                        <Badge tone={row.locality === 'local' ? 'ok' : 'accent'}>
+                          {row.locality}
+                        </Badge>
+                      </div>
+                      <span className="shrink-0 font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
+                        {row.count} req · {totalTok.toLocaleString()} tok ·{' '}
+                        <strong className="text-[var(--fg-primary)]">
+                          {formatUsd(row.estimatedCostUsd)}
+                        </strong>
+                        {row.avgLatencyMs !== null ? ` · ${row.avgLatencyMs}ms` : ''}
                       </span>
-                      <span className="truncate text-[11px] text-[var(--fg-muted)]">
-                        {row.providerName}
-                      </span>
-                      <Badge tone={row.locality === 'local' ? 'ok' : 'accent'}>
-                        {row.locality}
-                      </Badge>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
-                      {row.count} req · {row.tokens.toLocaleString()} tok
-                      {row.avgMs !== null ? ` · ${row.avgMs}ms` : ''}
-                    </span>
+                    <div className="h-1.25 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+                      <div
+                        style={{
+                          width: `${Math.max(4, Math.round((row.count / maxModelCount) * 100))}%`
+                        }}
+                        className={
+                          row.locality === 'local'
+                            ? 'h-full bg-[var(--ok)]'
+                            : 'h-full bg-[var(--accent)]'
+                        }
+                      />
+                    </div>
                   </div>
-                  <div className="h-1.25 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                    <div
-                      style={{ width: `${Math.max(4, Math.round((row.count / maxModelCount) * 100))}%` }}
-                      className={
-                        row.locality === 'local' ? 'h-full bg-[var(--ok)]' : 'h-full bg-[var(--accent)]'
-                      }
-                    />
-                  </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </div>
@@ -272,6 +308,30 @@ function MetricCell({ label, value, sub }: { label: string; value: string; sub: 
       </div>
       <div className="mt-0.5 font-mono text-[10.5px] text-[var(--fg-muted)] tabular-nums">
         {sub}
+      </div>
+    </div>
+  )
+}
+
+function WorkspaceCostCard({
+  title,
+  calls,
+  costUsd
+}: {
+  title: string
+  calls: number
+  costUsd: number
+}) {
+  return (
+    <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5">
+      <div className="text-[11px] text-[var(--fg-muted)]">{title}</div>
+      <div className="mt-0.5 flex items-baseline justify-between gap-2 font-mono tabular-nums">
+        <span className="text-[14px] font-semibold text-[var(--fg-primary)]">
+          {formatUsd(costUsd)}
+        </span>
+        <span className="text-[10.5px] text-[var(--fg-muted)]">
+          {calls} call{calls === 1 ? '' : 's'}
+        </span>
       </div>
     </div>
   )

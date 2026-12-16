@@ -27,7 +27,7 @@ interface OllamaShow {
 }
 
 interface OllamaChatChunk {
-  message?: { content?: string }
+  message?: { content?: string; thinking?: string }
   done?: boolean
   done_reason?: string
   prompt_eval_count?: number
@@ -153,6 +153,7 @@ export class OllamaAdapter implements ProviderAdapter {
     const numCtx = num(ctx.config.params.numCtx)
     if (numCtx) options.num_ctx = numCtx
     const body: Record<string, unknown> = { model: req.model, messages: toOllamaMessages(req.messages), stream: true, options }
+    if (req.params.suppressThinking === true) body.think = false
     const keepAlive = ctx.config.params.keepAlive
     if (typeof keepAlive === 'string' && keepAlive.trim()) body.keep_alive = keepAlive.trim()
 
@@ -160,6 +161,7 @@ export class OllamaAdapter implements ProviderAdapter {
     let finish: string | null = null
     for await (const chunk of parseNdjson<OllamaChatChunk>(res.chunks())) {
       if (chunk.error) throw new ProviderError('server', `Ollama: ${chunk.error}`)
+      if (chunk.message?.thinking) yield { type: 'thinking', text: chunk.message.thinking }
       if (chunk.message?.content) yield { type: 'delta', text: chunk.message.content }
       if (chunk.done) {
         finish = chunk.done_reason ?? 'stop'

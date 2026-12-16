@@ -95,7 +95,15 @@ export function ModelSelector({
     const list: SelectableEntry[] = []
     const seen = new Set<string>()
     for (const m of registryModels) {
-      if (!m.providerEnabled || m.type === 'embedding' || m.type === 'image') continue
+      if (
+        !m.providerEnabled ||
+        m.type === 'embedding' ||
+        m.type === 'image' ||
+        m.type === 'audio' ||
+        m.type === 'other'
+      ) {
+        continue
+      }
       const key = `${m.configId}::${m.modelId}`
       seen.add(key)
       list.push({

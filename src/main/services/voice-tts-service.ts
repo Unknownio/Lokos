@@ -263,6 +263,30 @@ export const HUMAN_NEURAL_VOICES: NeuralVoicePreset[] = [
   }
 ]
 
+const KOKORO_HUMAN_VOICES: {
+  voice: string
+  name: string
+  gender: 'Female' | 'Male' | 'Neutral'
+  accent: string
+  style: string
+  locale: string
+}[] = [
+  { voice: 'af_heart', name: 'Heart', gender: 'Female', accent: 'US · Kokoro 82M', style: 'Flagship Warm & Expressive', locale: 'en-US' },
+  { voice: 'af_bella', name: 'Bella', gender: 'Female', accent: 'US · Kokoro 82M', style: 'Natural & Conversational', locale: 'en-US' },
+  { voice: 'af_nova', name: 'Nova (Kokoro)', gender: 'Female', accent: 'US · Kokoro 82M', style: 'Bright & Friendly', locale: 'en-US' },
+  { voice: 'af_sarah', name: 'Sarah', gender: 'Female', accent: 'US · Kokoro 82M', style: 'Calm & Clear', locale: 'en-US' },
+  { voice: 'af_nicole', name: 'Nicole', gender: 'Female', accent: 'US · Kokoro 82M', style: 'Soft & Relaxed', locale: 'en-US' },
+  { voice: 'af_sky', name: 'Sky', gender: 'Female', accent: 'US · Kokoro 82M', style: 'Crisp & Engaging', locale: 'en-US' },
+  { voice: 'am_michael', name: 'Michael', gender: 'Male', accent: 'US · Kokoro 82M', style: 'Grounded & Natural', locale: 'en-US' },
+  { voice: 'am_adam', name: 'Adam', gender: 'Male', accent: 'US · Kokoro 82M', style: 'Deep Narrator', locale: 'en-US' },
+  { voice: 'am_fenrir', name: 'Fenrir', gender: 'Male', accent: 'US · Kokoro 82M', style: 'Rich & Articulate', locale: 'en-US' },
+  { voice: 'am_puck', name: 'Puck', gender: 'Male', accent: 'US · Kokoro 82M', style: 'Lively & Casual', locale: 'en-US' },
+  { voice: 'bf_emma', name: 'Emma (British)', gender: 'Female', accent: 'British · Kokoro 82M', style: 'Warm & Polished', locale: 'en-GB' },
+  { voice: 'bf_isabella', name: 'Isabella', gender: 'Female', accent: 'British · Kokoro 82M', style: 'Smooth & Clear', locale: 'en-GB' },
+  { voice: 'bm_george', name: 'George', gender: 'Male', accent: 'British · Kokoro 82M', style: 'Classic Narrator', locale: 'en-GB' },
+  { voice: 'bm_lewis', name: 'Lewis', gender: 'Male', accent: 'British · Kokoro 82M', style: 'Conversational', locale: 'en-GB' }
+]
+
 const OPENAI_HUMAN_VOICES: {
   voice: string
   name: string
@@ -341,6 +365,7 @@ export class VoiceTtsService {
   private readonly cache = new Map<string, string>()
   private readonly maxCacheEntries = 256
   private readonly neuralSynth: NeuralSynthesizeFn
+  private readonly localReachability = new Map<string, { ok: boolean; expiresAt: number }>()
 
   constructor(
     private readonly settings: SettingsService,
@@ -352,10 +377,61 @@ export class VoiceTtsService {
     this.neuralSynth = neuralSynthOverride ?? defaultNeuralSynthesize
   }
 
+  private isKokoroEndpoint(p: {
+    kind: string
+    name: string
+    baseUrl: string
+    defaultModel: string | null
+    params: Record<string, unknown>
+  }): boolean {
+    if (p.kind !== 'openai-compatible') return false
+    const sig = `${p.name} ${p.baseUrl} ${p.defaultModel ?? ''} ${String(p.params.ttsModel ?? '')}`
+    return /kokoro|:8880\b/i.test(sig)
+  }
+
+  private isTtsCapableCompatible(p: {
+    kind: string
+    name: string
+    baseUrl: string
+    defaultModel: string | null
+    params: Record<string, unknown>
+  }): boolean {
+    if (p.kind !== 'openai-compatible') return false
+    if (p.params.ttsEnabled === true) return true
+    const sig = `${p.name} ${p.baseUrl} ${p.defaultModel ?? ''}`
+    if (/whisper|speaches|\bstt\b|transcri/i.test(sig) && !/kokoro|piper|tts/i.test(sig)) {
+      return false
+    }
+    return /kokoro|tts|speech|piper|openedai|:8880\b/i.test(sig)
+  }
+
   listVoices(): TtsVoiceDTO[] {
     const localOnly = this.settings.get().localOnlyMode
     const out: TtsVoiceDTO[] = []
+    const enabledProviders = this.providers.list().filter((p) => p.enabled)
 
+    // 1. Local Kokoro 82M Neural Voices first ($0 Docker / LAN) so local TTS is front-and-center
+    for (const p of enabledProviders) {
+      if (localOnly && p.locality !== 'local') continue
+      if (!this.isKokoroEndpoint(p)) continue
+      for (const kv of KOKORO_HUMAN_VOICES) {
+        out.push({
+          id: `kokoro:${p.id}:${kv.voice}`,
+          engine: 'kokoro',
+          voiceName: kv.voice,
+          label: `${kv.name} — ${kv.style} (${p.name})`,
+          gender: kv.gender,
+          accent: kv.accent,
+          style: kv.style,
+          locale: kv.locale,
+          isFree: p.locality === 'local',
+          locality: p.locality,
+          providerName: p.name
+        })
+      }
+    }
+
+    // 2. Built-in Human Neural Voices ($0 free)
     if (!localOnly) {
       for (const v of HUMAN_NEURAL_VOICES) {
         out.push({
@@ -374,15 +450,12 @@ export class VoiceTtsService {
       }
     }
 
-    // Also include OpenAI TTS or TTS-capable OpenAI-compatible local/cloud providers
-    for (const p of this.providers.list()) {
-      if (!p.enabled) continue
+    // 3. OpenAI TTS or TTS-capable OpenAI-compatible studio aliases
+    for (const p of enabledProviders) {
       if (localOnly && p.locality !== 'local') continue
 
       const isOpenAi = p.kind === 'openai'
-      const isCompatibleTts =
-        p.kind === 'openai-compatible' &&
-        (p.params.ttsEnabled === true || /kokoro|tts|speech|piper|openedai/i.test(`${p.name} ${p.baseUrl}`))
+      const isCompatibleTts = this.isTtsCapableCompatible(p)
 
       if (!isOpenAi && !isCompatibleTts) continue
       if (PROVIDER_CATALOG[p.kind].apiKey === 'required' && !p.hasApiKey) continue
@@ -407,6 +480,34 @@ export class VoiceTtsService {
     return out
   }
 
+  private pickPreferredLocalTtsTarget(): {
+    configId: string
+    voiceName: string
+    engine: 'kokoro' | 'openai'
+    resolvedVoiceId: string
+  } | null {
+    const enabledLocal = this.providers
+      .list()
+      .filter((p) => p.enabled && p.locality === 'local' && this.isTtsCapableCompatible(p))
+    if (enabledLocal.length === 0) return null
+    const kokoro = enabledLocal.find((p) => this.isKokoroEndpoint(p))
+    if (kokoro) {
+      return {
+        configId: kokoro.id,
+        voiceName: 'af_heart',
+        engine: 'kokoro',
+        resolvedVoiceId: `kokoro:${kokoro.id}:af_heart`
+      }
+    }
+    const first = enabledLocal[0]!
+    return {
+      configId: first.id,
+      voiceName: 'nova',
+      engine: 'openai',
+      resolvedVoiceId: `openai:${first.id}:nova`
+    }
+  }
+
   async synthesize(input: {
     text: string
     voiceId?: string | null
@@ -419,16 +520,55 @@ export class VoiceTtsService {
 
     const appSettings = this.settings.get()
     const rate = input.rate ?? appSettings.ttsRate ?? 1.0
-    const voiceId = (input.voiceId || appSettings.ttsVoiceId || 'neural:en-US-AvaMultilingualNeural').trim()
+    const rawVoiceId = (input.voiceId || appSettings.ttsVoiceId || 'auto').trim()
 
-    if (voiceId.startsWith('system:')) {
+    if (rawVoiceId.startsWith('system:')) {
       throw new ProviderError(
         'bad_request',
         'System voices are synthesized locally via OS SpeechSynthesis.'
       )
     }
 
-    if (!voiceId.startsWith('openai:') && appSettings.localOnlyMode) {
+    // Resolve 'auto': prefer enabled local Kokoro / local TTS server first; gracefully fall back to Human Neural if offline
+    if (rawVoiceId === 'auto') {
+      const localTarget = this.pickPreferredLocalTtsTarget()
+      if (localTarget) {
+        const reachable = await this.probeLocalTtsReachable(localTarget.configId)
+        if (reachable) {
+          try {
+            return await this.synthesize({
+              text: trimmed,
+              voiceId: localTarget.resolvedVoiceId,
+              rate
+            })
+          } catch (localErr) {
+            if (appSettings.localOnlyMode) throw localErr
+            // Local Docker container stopped mid-session — fall through immediately to $0 built-in Human Neural voice
+          }
+        } else if (appSettings.localOnlyMode) {
+          throw new ProviderError(
+            'network',
+            'Local TTS server (e.g. Kokoro) is offline or unreachable while Local-Only Mode is active.'
+          )
+        }
+      }
+      if (appSettings.localOnlyMode) {
+        throw new ProviderError(
+          'policy',
+          'Local-Only Mode is active and no reachable local TTS server (e.g. Kokoro) responded.'
+        )
+      }
+      return this.synthesize({
+        text: trimmed,
+        voiceId: 'neural:en-US-AvaMultilingualNeural',
+        rate
+      })
+    }
+
+    const voiceId = rawVoiceId
+    const isProviderTts = voiceId.startsWith('openai:') || voiceId.startsWith('kokoro:')
+
+    if (!isProviderTts && appSettings.localOnlyMode) {
       throw new ProviderError(
         'policy',
         'Local-Only Mode is active — cloud neural speech synthesis is blocked.'
@@ -446,21 +586,26 @@ export class VoiceTtsService {
         audioBase64: cached,
         mimeType: 'audio/mpeg',
         voiceId,
-        engine: voiceId.startsWith('openai:') ? 'openai' : 'neural'
+        engine: voiceId.startsWith('kokoro:')
+          ? 'kokoro'
+          : voiceId.startsWith('openai:')
+            ? 'openai'
+            : 'neural'
       }
     }
 
-    if (voiceId.startsWith('openai:')) {
+    if (isProviderTts) {
       const parts = voiceId.split(':')
+      const prefix = parts[0] === 'kokoro' ? 'kokoro' : 'openai'
       const configId = parts[1] ?? ''
-      const voiceName = parts.slice(2).join(':') || 'nova'
+      const voiceName = parts.slice(2).join(':') || (prefix === 'kokoro' ? 'af_heart' : 'nova')
       const audioBase64 = await this.synthesizeOpenAi(configId, voiceName, trimmed, rate)
       this.rememberCache(cacheKey, audioBase64)
       return {
         audioBase64,
         mimeType: 'audio/mpeg',
         voiceId,
-        engine: 'openai'
+        engine: prefix
       }
     }
 
@@ -484,6 +629,45 @@ export class VoiceTtsService {
     }
   }
 
+  /**
+   * Fast 1.2s reachability check for local/LAN TTS containers (such as Kokoro on :8880)
+   * with a 20s negative cache so offline Docker containers never stall TTS playback or expire
+   * Chromium's user-gesture audio window.
+   */
+  private async probeLocalTtsReachable(configId: string): Promise<boolean> {
+    const now = Date.now()
+    const cached = this.localReachability.get(configId)
+    if (cached && cached.expiresAt > now) {
+      return cached.ok
+    }
+    const provider = this.providers.list().find((p) => p.id === configId && p.enabled)
+    if (!provider) return false
+
+    const apiKey = this.credentials.get(provider.id)
+    const headers: Record<string, string> = {}
+    if (apiKey) headers.authorization = `Bearer ${apiKey}`
+
+    try {
+      await this.http.request({
+        url: joinUrl(provider.baseUrl, 'models'),
+        method: 'GET',
+        headers,
+        timeoutMs: 1_200,
+        label: `${provider.name} TTS reachability probe`
+      })
+      this.localReachability.set(configId, { ok: true, expiresAt: now + 60_000 })
+      return true
+    } catch (err) {
+      // Only treat network / connect timeout errors as unreachable; custom TTS servers without /models (404) are still reachable
+      if (err instanceof ProviderError && (err.code === 'network' || err.code === 'timeout')) {
+        this.localReachability.set(configId, { ok: false, expiresAt: now + 20_000 })
+        return false
+      }
+      this.localReachability.set(configId, { ok: true, expiresAt: now + 60_000 })
+      return true
+    }
+  }
+
   private async synthesizeOpenAi(
     configId: string,
     voiceName: string,
@@ -498,17 +682,43 @@ export class VoiceTtsService {
       throw new ProviderError('policy', 'Local-Only Mode blocks cloud TTS providers.')
     }
 
+    if (provider.locality === 'local') {
+      const reachable = await this.probeLocalTtsReachable(provider.id)
+      if (!reachable) {
+        throw new ProviderError(
+          'network',
+          `${provider.name} (${provider.baseUrl}) is offline or unreachable. Start your local TTS container or select Automatic / Human Neural.`
+        )
+      }
+    }
+
     const apiKey = this.credentials.get(provider.id)
     if (!apiKey && PROVIDER_CATALOG[provider.kind].apiKey === 'required') {
       throw new ProviderError('auth', `Missing API key for ${provider.name}.`)
     }
 
-    const ttsModel =
+    const isKokoro =
+      this.isKokoroEndpoint(provider) ||
+      this.providers.cachedModels(provider.id).some((m) => m.modelId.toLowerCase() === 'kokoro')
+
+    const configuredModel =
       typeof provider.params.ttsModel === 'string' && provider.params.ttsModel.trim()
         ? provider.params.ttsModel.trim()
         : provider.kind === 'openai-compatible' && provider.defaultModel?.trim()
           ? provider.defaultModel.trim()
-          : 'gpt-4o-mini-tts'
+          : null
+
+    const modelCandidates = Array.from(
+      new Set(
+        [
+          ...(configuredModel ? [configuredModel] : []),
+          ...(isKokoro ? ['kokoro', 'tts-1', 'gpt-4o-mini-tts'] : ['gpt-4o-mini-tts', 'tts-1'])
+        ].filter(Boolean)
+      )
+    )
+    const voiceCandidates = Array.from(
+      new Set([voiceName, ...(isKokoro ? ['af_heart'] : [])].filter(Boolean))
+    )
 
     const headers: Record<string, string> = {
       'content-type': 'application/json'
@@ -517,7 +727,7 @@ export class VoiceTtsService {
 
     const speed = Math.max(0.5, Math.min(2.0, Number.isFinite(rate) ? rate : 1.0))
 
-    const attemptModel = async (model: string): Promise<Buffer> => {
+    const attemptRequest = async (model: string, targetVoice: string): Promise<Buffer> => {
       const res = await this.http.request({
         url: joinUrl(provider.baseUrl, 'audio/speech'),
         method: 'POST',
@@ -525,7 +735,7 @@ export class VoiceTtsService {
         body: {
           model,
           input: text.slice(0, 4096),
-          voice: voiceName,
+          voice: targetVoice,
           speed,
           response_format: 'mp3'
         },
@@ -546,15 +756,26 @@ export class VoiceTtsService {
       return Buffer.concat(chunks)
     }
 
-    let buf: Buffer
-    try {
-      buf = await attemptModel(ttsModel)
-    } catch (err) {
-      if (ttsModel !== 'tts-1') {
-        buf = await attemptModel('tts-1')
-      } else {
-        throw err
+    let buf: Buffer | null = null
+    let lastErr: unknown = null
+    outer: for (const v of voiceCandidates) {
+      for (const m of modelCandidates) {
+        try {
+          buf = await attemptRequest(m, v)
+          this.localReachability.set(provider.id, { ok: true, expiresAt: Date.now() + 60_000 })
+          break outer
+        } catch (err) {
+          lastErr = err
+          // Never retry alternate model/voice names if the host itself is unreachable or timed out
+          if (err instanceof ProviderError && (err.code === 'network' || err.code === 'timeout')) {
+            this.localReachability.set(provider.id, { ok: false, expiresAt: Date.now() + 20_000 })
+            break outer
+          }
+        }
       }
+    }
+    if (!buf) {
+      throw (lastErr as Error) ?? new ProviderError('server', `${provider.name} TTS request failed.`)
     }
 
     if (buf.length < 64) {

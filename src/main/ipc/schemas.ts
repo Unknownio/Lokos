@@ -65,7 +65,8 @@ const generationParams = z
   .object({
     temperature: z.number().min(0).max(2).optional(),
     topP: z.number().min(0).max(1).optional(),
-    maxOutputTokens: z.number().int().min(1).max(1_000_000).optional()
+    maxOutputTokens: z.number().int().min(1).max(1_000_000).optional(),
+    suppressThinking: z.boolean().optional()
   })
   .strict()
 
@@ -151,6 +152,7 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
   'settings:update': z
     .object({
       theme: z.enum(['dark', 'light', 'system']).optional(),
+      fontSize: z.enum(['small', 'normal', 'large']).optional(),
       localOnlyMode: z.boolean().optional(),
       allowLanEndpoints: z.boolean().optional(),
       defaultConfigId: uuid.nullable().optional(),
@@ -172,7 +174,10 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
       checkUpdatesOnStartup: z.boolean().optional(),
       autoCompactThresholdTokens: z.number().int().min(2000).max(1_000_000).nullable().optional(),
       ttsVoiceId: z.string().min(1).max(240).optional(),
-      ttsRate: z.number().min(0.5).max(2.0).optional()
+      ttsRate: z.number().min(0.5).max(2.0).optional(),
+      sttProviderId: z.string().min(1).max(240).optional(),
+      chatAutoSpeak: z.boolean().optional(),
+      thinkingTimeoutSec: z.number().int().min(1).max(3600).nullable().optional()
     })
     .strict(),
 
@@ -259,7 +264,8 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
       configId: uuidOrAuto.nullable().optional(),
       modelId: modelId.nullable().optional(),
       systemPrompt: z.string().max(50_000).optional(),
-      params: generationParams.optional()
+      params: generationParams.optional(),
+      workspaceFolders: z.array(z.string().min(1).max(1024)).max(20).optional()
     })
     .strict(),
   'conversations:update': z
@@ -274,7 +280,8 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
           configId: uuidOrAuto.nullable().optional(),
           modelId: modelId.nullable().optional(),
           systemPrompt: z.string().max(50_000).optional(),
-          params: generationParams.optional()
+          params: generationParams.optional(),
+          workspaceFolders: z.array(z.string().min(1).max(1024)).max(20).optional()
         })
         .strict()
     })
@@ -380,7 +387,24 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
   'agents:runs:list': z.object({ agentId: entityId }).strict(),
   'agents:runs:get': z.object({ id: uuid }).strict(),
   'agents:runs:create': z
-    .object({ agentId: entityId, title: z.string().max(200).optional() })
+    .object({
+      agentId: entityId,
+      title: z.string().max(200).optional(),
+      workspaceFolders: z.array(z.string().min(1).max(1024)).max(20).optional()
+    })
+    .strict(),
+  'agents:runs:update': z
+    .object({
+      id: uuid,
+      patch: z
+        .object({
+          title: z.string().min(1).max(200).optional(),
+          workspaceFolders: z.array(z.string().min(1).max(1024)).max(20).optional(),
+          screenWatchEnabled: z.boolean().optional(),
+          screenSourceId: z.string().max(200).nullable().optional()
+        })
+        .strict()
+    })
     .strict(),
   'agents:runs:delete': z.object({ id: uuid }).strict(),
   'agents:runs:compact': z
@@ -390,12 +414,27 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
     })
     .strict(),
   'agents:runs:clearCompaction': z.object({ id: uuid }).strict(),
-  'agents:fileMap:get': z.object({ agentId: entityId }).strict(),
+  'agents:fileMap:get': z
+    .object({
+      agentId: entityId.optional(),
+      scopeType: z.enum(['conversation', 'agent_run']).optional(),
+      scopeId: uuid.optional()
+    })
+    .strict(),
   'agents:fileMap:build': z
     .object({
       requestId,
-      agentId: entityId,
+      agentId: entityId.optional(),
+      scopeType: z.enum(['conversation', 'agent_run']).optional(),
+      scopeId: uuid.optional(),
       force: z.boolean().optional()
+    })
+    .strict(),
+  'agents:fileMap:clear': z
+    .object({
+      scopeType: z.enum(['conversation', 'agent_run']),
+      scopeId: uuid,
+      folderPath: z.string().min(1).max(1024).optional()
     })
     .strict(),
   'agents:execute': z
@@ -408,7 +447,8 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
       screenSourceId: z.string().max(200).nullable().optional(),
       overrideConfigId: uuid.nullable().optional(),
       overrideModelId: modelId.nullable().optional(),
-      escalationContext: z.string().max(30_000).nullable().optional()
+      escalationContext: z.string().max(30_000).nullable().optional(),
+      replaceFromTurnId: uuid.nullable().optional()
     })
     .strict(),
   'agents:cancel': z.object({ runRequestId: requestId }).strict(),
@@ -438,5 +478,36 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
     })
     .strict(),
 
-  'activity:recent': z.object({ limit: z.number().int().min(1).max(200) }).strict()
+  'activity:recent': z.object({ limit: z.number().int().min(1).max(200) }).strict(),
+  'analytics:summary': z
+    .object({ refreshBilling: z.boolean().optional() })
+    .strict(),
+
+  /* Documents Hub */
+  'documents:list': none,
+  'documents:get': z.object({ id: z.string().min(1).max(320) }).strict(),
+  'documents:upload': z
+    .object({
+      name: z.string().min(1).max(260),
+      mimeType: z.string().min(1).max(120),
+      kind: z.enum(['text', 'image']),
+      sizeBytes: z.number().int().min(0).max(10 * 1024 * 1024),
+      data: z.string().max(15 * 1024 * 1024),
+      notes: z.string().max(4_000).optional()
+    })
+    .strict(),
+  'documents:saveContent': z
+    .object({
+      id: z.string().min(1).max(320),
+      content: z.string().max(5 * 1024 * 1024),
+      notes: z.string().max(4_000).optional()
+    })
+    .strict(),
+  'documents:delete': z.object({ id: z.string().min(1).max(320) }).strict(),
+  'documents:openOnComputer': z
+    .object({
+      id: z.string().min(1).max(320),
+      revealInFolder: z.boolean().optional()
+    })
+    .strict()
 }

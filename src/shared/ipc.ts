@@ -1,4 +1,5 @@
 import type {
+  AnalyticsSummaryDTO,
   AppInfo,
   AppSettings,
   ChatTestResult,
@@ -33,12 +34,16 @@ import type {
   AgentInput,
   AgentRunDetailDTO,
   AgentRunSummaryDTO,
+  AgentRunUpdatePatch,
   AgentStreamPayload,
   AgentToolDescriptor,
+  FileMapScopeType,
   ScreenCaptureSourceDTO,
   ScreenFrameDTO,
   TtsSynthesizeResultDTO,
   TtsVoiceDTO,
+  WorkspaceDocumentDetailDTO,
+  WorkspaceDocumentItemDTO,
   WorkspaceFileIndexStatusDTO,
   WorkspaceFolderSnapshotDTO
 } from './types'
@@ -118,6 +123,7 @@ export interface IpcInvokeMap {
       modelId?: string | null
       systemPrompt?: string
       params?: GenerationParams
+      workspaceFolders?: string[]
     }
     res: ConversationDetailDTO
   }
@@ -220,7 +226,14 @@ export interface IpcInvokeMap {
   'agents:snapshotFolder': { req: { folderPath?: string }; res: WorkspaceFolderSnapshotDTO | null }
   'agents:runs:list': { req: { agentId: string }; res: AgentRunSummaryDTO[] }
   'agents:runs:get': { req: { id: string }; res: AgentRunDetailDTO }
-  'agents:runs:create': { req: { agentId: string; title?: string }; res: AgentRunDetailDTO }
+  'agents:runs:create': {
+    req: { agentId: string; title?: string; workspaceFolders?: string[] }
+    res: AgentRunDetailDTO
+  }
+  'agents:runs:update': {
+    req: { id: string; patch: AgentRunUpdatePatch }
+    res: AgentRunDetailDTO
+  }
   'agents:runs:delete': { req: { id: string }; res: void }
   'agents:runs:compact': {
     req: { id: string; keepRecentTurns?: number }
@@ -231,11 +244,21 @@ export interface IpcInvokeMap {
     res: AgentRunDetailDTO
   }
   'agents:fileMap:get': {
-    req: { agentId: string }
+    req: { agentId?: string; scopeType?: FileMapScopeType; scopeId?: string }
     res: WorkspaceFileIndexStatusDTO[]
   }
   'agents:fileMap:build': {
-    req: { requestId: string; agentId: string; force?: boolean }
+    req: {
+      requestId: string
+      agentId?: string
+      scopeType?: FileMapScopeType
+      scopeId?: string
+      force?: boolean
+    }
+    res: WorkspaceFileIndexStatusDTO[]
+  }
+  'agents:fileMap:clear': {
+    req: { scopeType: FileMapScopeType; scopeId: string; folderPath?: string }
     res: WorkspaceFileIndexStatusDTO[]
   }
   'agents:execute': {
@@ -249,6 +272,7 @@ export interface IpcInvokeMap {
       overrideConfigId?: string | null
       overrideModelId?: string | null
       escalationContext?: string | null
+      replaceFromTurnId?: string | null
     }
     res: AgentRunDetailDTO
   }
@@ -281,6 +305,35 @@ export interface IpcInvokeMap {
   }
 
   'activity:recent': { req: { limit: number }; res: ActivityEntry[] }
+  'analytics:summary': { req: { refreshBilling?: boolean }; res: AnalyticsSummaryDTO }
+
+  /* Phase 5: Uploaded & Agent-Modified Documents Hub */
+  'documents:list': { req: void; res: WorkspaceDocumentItemDTO[] }
+  'documents:get': { req: { id: string }; res: WorkspaceDocumentDetailDTO }
+  'documents:upload': {
+    req: {
+      name: string
+      mimeType: string
+      kind: 'text' | 'image'
+      sizeBytes: number
+      data: string
+      notes?: string
+    }
+    res: WorkspaceDocumentDetailDTO
+  }
+  'documents:saveContent': {
+    req: {
+      id: string
+      content: string
+      notes?: string
+    }
+    res: WorkspaceDocumentDetailDTO
+  }
+  'documents:delete': { req: { id: string }; res: void }
+  'documents:openOnComputer': {
+    req: { id: string; revealInFolder?: boolean }
+    res: { ok: boolean; message: string }
+  }
 }
 
 export type IpcChannel = keyof IpcInvokeMap
@@ -399,11 +452,13 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'agents:runs:list',
   'agents:runs:get',
   'agents:runs:create',
+  'agents:runs:update',
   'agents:runs:delete',
   'agents:runs:compact',
   'agents:runs:clearCompaction',
   'agents:fileMap:get',
   'agents:fileMap:build',
+  'agents:fileMap:clear',
   'agents:execute',
   'agents:cancel',
   'agents:resolveApproval',
@@ -412,7 +467,14 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'voice:transcribe',
   'voice:voices',
   'voice:synthesize',
-  'activity:recent'
+  'activity:recent',
+  'analytics:summary',
+  'documents:list',
+  'documents:get',
+  'documents:upload',
+  'documents:saveContent',
+  'documents:delete',
+  'documents:openOnComputer'
 ]
 
 export const IPC_EVENTS: IpcEventName[] = [

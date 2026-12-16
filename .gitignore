@@ -1,7 +1,31 @@
+# Dependencies
 node_modules/
+
+# Build & packaging outputs
 out/
+dist/
 release/
+coverage/
+*.tsbuildinfo
+
+# Logs & local diagnostics
+logs/
 *.log
+npm-debug.log*
+
+# Local SQLite databases & environment secrets
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+!.env.example
+
+# OS & editor metadata
 .DS_Store
 Thumbs.db
+Desktop.ini
+
+# Local personal roadmap / to-do notes
+TODO.md
 to-do.txt

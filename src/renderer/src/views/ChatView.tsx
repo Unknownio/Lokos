@@ -1,4 +1,9 @@
-import type { MessageAttachmentInput, MessageDTO } from '@shared/types'
+import { formatUsd } from '@shared/model-pricing'
+import type {
+  MessageAttachmentInput,
+  MessageDTO,
+  WorkspaceFileIndexStatusDTO
+} from '@shared/types'
 import clsx from 'clsx'
 import {
   AlertTriangle,
@@ -10,6 +15,7 @@ import {
   Copy,
   Edit3,
   FileCode2,
+  FolderOpen,
   FolderPlus,
   HardDrive,
   Loader2,
@@ -27,22 +33,27 @@ import {
   VolumeX,
   X
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MarkdownMessage } from '../components/MarkdownMessage'
 import { ModelSelector } from '../components/ModelSelector'
+import { WorkspaceFileMapModal } from '../components/WorkspaceFileMapModal'
 import {
   Badge,
   Button,
   IconButton,
   ProviderGlyph,
+  RelativeAge,
   Spinner,
   formatRelativeTime
 } from '../components/ui'
-import { ipcInvoke } from '../lib/ipc-client'
+import { ipcInvoke, ipcOn } from '../lib/ipc-client'
 import {
+  beginStreamingSpeech,
+  getActiveStreamingSpeech,
   speakText,
   startVoiceCapture,
   stopSpeaking,
+  useTtsPlayback,
   type ActiveVoiceSession
 } from '../lib/voice'
 import { useAppStore } from '../store/app-store'
@@ -109,6 +120,7 @@ export function ChatView() {
   const registryModels = useAppStore((s) => s.registryModels)
   const prompts = useAppStore((s) => s.prompts)
   const settings = useAppStore((s) => s.settings)
+  const updateSettings = useAppStore((s) => s.updateSettings)
   const activeConversation = useAppStore((s) => s.activeConversation)
   const activeStreams = useAppStore((s) => s.activeStreams)
   const chatTarget = useAppStore((s) => s.chatTarget)
@@ -122,6 +134,8 @@ export function ChatView() {
   const compactConversation = useAppStore((s) => s.compactConversation)
   const clearConversationCompaction = useAppStore((s) => s.clearConversationCompaction)
   const compactingConversationId = useAppStore((s) => s.compactingConversationId)
+  const attachFolderToChat = useAppStore((s) => s.attachFolderToChat)
+  const removeFolderFromChat = useAppStore((s) => s.removeFolderFromChat)
   const openFolderInCodingAgent = useAppStore((s) => s.openFolderInCodingAgent)
   const setSection = useAppStore((s) => s.setSection)
   const toggleContextPanel = useAppStore((s) => s.toggleContextPanel)
@@ -224,6 +238,96 @@ export function ChatView() {
     }
   }
 
+  // Per-Chat Isolated Working Folders & $0 File Map state
+  const chatFolders = activeConversation?.workspaceFolders ?? []
+  const [chatFileMaps, setChatFileMaps] = useState<WorkspaceFileIndexStatusDTO[]>([])
+  const [chatFileMapBuilding, setChatFileMapBuilding] = useState(false)
+  const [chatFileMapProgress, setChatFileMapProgress] = useState<string | null>(null)
+  const [chatFileMapOpen, setChatFileMapOpen] = useState(false)
+
+  const refreshChatFileMaps = useCallback(async () => {
+    if (!activeConversation?.id || chatFolders.length === 0) {
+      setChatFileMaps([])
+      return
+    }
+    try {
+      const maps = await ipcInvoke('agents:fileMap:get', {
+        scopeType: 'conversation',
+        scopeId: activeConversation.id
+      })
+      setChatFileMaps(maps)
+    } catch {
+      // ignore
+    }
+  }, [activeConversation?.id, chatFolders.join('|')])
+
+  useEffect(() => {
+    void refreshChatFileMaps()
+  }, [refreshChatFileMaps])
+
+  useEffect(() => {
+    const off = ipcOn('agents:fileMapProgress', (p) => {
+      if (p.requestId.startsWith('chatfmap_')) {
+        setChatFileMapProgress(`${p.completed}/${p.total} files · ${p.modelLabel}`)
+      }
+    })
+    return () => off()
+  }, [])
+
+  const handleBuildChatFileMap = async (force = false, explicitConvId?: string) => {
+    const cid = explicitConvId ?? activeConversation?.id
+    if (!cid || chatFileMapBuilding) return
+    setChatFileMapBuilding(true)
+    setChatFileMapProgress('Indexing folder at $0…')
+    try {
+      const reqId = `chatfmap_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+      const updated = await ipcInvoke('agents:fileMap:build', {
+        requestId: reqId,
+        scopeType: 'conversation',
+        scopeId: cid,
+        force
+      })
+      setChatFileMaps(updated)
+    } catch (e) {
+      pushToast('error', (e as Error).message)
+    } finally {
+      setChatFileMapBuilding(false)
+      setChatFileMapProgress(null)
+    }
+  }
+
+  const handleClearChatFileMap = async (folderPath?: string) => {
+    if (!activeConversation?.id || chatFileMapBuilding) return
+    try {
+      const updated = await ipcInvoke('agents:fileMap:clear', {
+        scopeType: 'conversation',
+        scopeId: activeConversation.id,
+        folderPath
+      })
+      setChatFileMaps(updated)
+      pushToast('info', 'Cleared isolated file map for this chat')
+    } catch (e) {
+      pushToast('error', (e as Error).message)
+    }
+  }
+
+  const handleAttachWorkingFolderToChat = async () => {
+    setFolderMenuOpen(false)
+    const picked = await attachFolderToChat()
+    if (!picked) return
+    const cid = useAppStore.getState().activeConversation?.id
+    if (cid) {
+      void handleBuildChatFileMap(false, cid)
+    }
+  }
+
+  const chatMapTotals = useMemo(() => {
+    const indexed = chatFileMaps.reduce((s, m) => s + m.indexedCount, 0)
+    const eligible = chatFileMaps.reduce((s, m) => s + m.totalEligibleCount, 0)
+    const entries = chatFileMaps.reduce((s, m) => s + m.entries.length, 0)
+    return { indexed, eligible, entries }
+  }, [chatFileMaps])
+
   const toggleChatVoice = async () => {
     if (voiceRecording && voiceRef.current) {
       const sess = voiceRef.current
@@ -243,12 +347,16 @@ export function ChatView() {
       return
     }
     try {
+      const sttPref = settings.sttProviderId || 'auto'
       const preferred =
-        chatTarget.configId && chatTarget.configId !== 'auto'
-          ? chatTarget.configId
-          : settings.defaultConfigId
+        sttPref !== 'auto' && sttPref !== 'webspeech'
+          ? sttPref
+          : chatTarget.configId && chatTarget.configId !== 'auto'
+            ? chatTarget.configId
+            : settings.defaultConfigId
       const sess = await startVoiceCapture({
         preferredConfigId: preferred,
+        webspeechOnly: sttPref === 'webspeech',
         onInterimText: (txt) => setComposerText(txt)
       })
       voiceRef.current = sess
@@ -381,6 +489,63 @@ export function ChatView() {
         </div>
       )}
 
+      {/* Per-Chat Scoped Working Folders & Isolated $0 File Map Bar */}
+      {chatFolders.length > 0 && (
+        <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+          {chatFolders.map((folder) => {
+            const base = folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || folder
+            return (
+              <span
+                key={folder}
+                title={`Attached to this chat only: ${folder}`}
+                className="inline-flex h-6.5 items-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-mono text-[var(--fg-primary)]"
+              >
+                <FolderOpen className="h-3 w-3 text-[var(--accent)]" />
+                <span>{base}</span>
+                <button
+                  type="button"
+                  title="Remove folder from this chat"
+                  onClick={() => void removeFolderFromChat(folder)}
+                  className="text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            )
+          })}
+
+          <div className="inline-flex h-6.5 items-center rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+            <button
+              type="button"
+              onClick={() => setChatFileMapOpen(true)}
+              className="inline-flex h-full items-center gap-1.5 rounded-l-[6px] px-2.5 font-medium text-[var(--ok)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              {chatFileMapBuilding ? (
+                <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
+              ) : (
+                <FileCode2 className="h-3 w-3 text-[var(--ok)]" />
+              )}
+              <span>
+                {chatFileMapBuilding
+                  ? (chatFileMapProgress ?? 'Mapping ($0)…')
+                  : chatMapTotals.entries > 0
+                    ? `Chat File Map · ${chatMapTotals.indexed}/${chatMapTotals.eligible}`
+                    : 'Chat File Map ($0)'}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={chatFileMapBuilding}
+              onClick={() => void handleBuildChatFileMap(false)}
+              title="Sync modified files into this chat's isolated $0 file map"
+              className="inline-flex h-full items-center border-l border-[var(--border-hairline)] px-1.5 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer disabled:opacity-40"
+            >
+              <RefreshCw className={clsx('h-2.75 w-2.75', chatFileMapBuilding && 'animate-spin')} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* IDE-Grade Message Composer Surface */}
       <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors focus-within:border-[var(--border-focus)]">
         <textarea
@@ -440,7 +605,22 @@ export function ChatView() {
               </IconButton>
 
               {folderMenuOpen && (
-                <div className="animate-popover absolute bottom-full left-0 z-40 mb-1.5 w-72 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-popover)] p-1.5 shadow-[var(--shadow-popover)]">
+                <div className="animate-popover absolute bottom-full left-0 z-40 mb-1.5 w-76 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-popover)] p-1.5 shadow-[var(--shadow-popover)]">
+                  <button
+                    type="button"
+                    onClick={() => void handleAttachWorkingFolderToChat()}
+                    className="flex w-full items-start gap-2.5 rounded-[6px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <FileCode2 className="mt-0.5 h-3.75 w-3.75 shrink-0 text-[var(--ok)]" />
+                    <div>
+                      <div className="text-[12px] font-medium text-[var(--fg-primary)]">
+                        Attach Working Folder to This Chat
+                      </div>
+                      <div className="text-[10.5px] text-[var(--fg-muted)]">
+                        Scopes folder &amp; isolated $0 File Map to this chat only (not global)
+                      </div>
+                    </div>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -452,10 +632,10 @@ export function ChatView() {
                     <Bot className="mt-0.5 h-3.75 w-3.75 shrink-0 text-[var(--accent)]" />
                     <div>
                       <div className="text-[12px] font-medium text-[var(--fg-primary)]">
-                        Open Folder in Coding Agent
+                        Start New Coding Agent Session
                       </div>
                       <div className="text-[10.5px] text-[var(--fg-muted)]">
-                        Full codebase search, file read/edit, commands, voice &amp; screen watch
+                        Opens an isolated Agent session with file read/edit &amp; terminal tools
                       </div>
                     </div>
                   </button>
@@ -464,13 +644,13 @@ export function ChatView() {
                     onClick={() => void handleAttachFolderSnapshot()}
                     className="flex w-full items-start gap-2.5 rounded-[6px] px-2.5 py-2 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
-                    <FolderPlus className="mt-0.5 h-3.75 w-3.75 shrink-0 text-[var(--ok)]" />
+                    <FolderPlus className="mt-0.5 h-3.75 w-3.75 shrink-0 text-[var(--fg-secondary)]" />
                     <div>
                       <div className="text-[12px] font-medium text-[var(--fg-primary)]">
-                        Attach Folder Snapshot Here
+                        Attach One-Time Folder Snapshot
                       </div>
                       <div className="text-[10.5px] text-[var(--fg-muted)]">
-                        Add directory tree &amp; project manifests to this conversation
+                        Add directory tree &amp; project manifests as a markdown attachment
                       </div>
                     </div>
                   </button>
@@ -574,6 +754,45 @@ export function ChatView() {
                 </div>
               )}
             </div>
+
+            {/* Live Read-Aloud While Generating Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !settings.chatAutoSpeak
+                void updateSettings({ chatAutoSpeak: next })
+                if (!next) {
+                  stopSpeaking()
+                } else if (currentStream && !getActiveStreamingSpeech(currentStream.requestId)) {
+                  const ctl = beginStreamingSpeech({
+                    key: currentStream.requestId,
+                    sourceId: currentStream.assistantMessageId ?? currentStream.requestId,
+                    voiceId: settings.ttsVoiceId || 'auto',
+                    rate: settings.ttsRate ?? 1.0,
+                    onError: (msg) => pushToast('error', msg)
+                  })
+                  if (currentStream.text) ctl.update(currentStream.text)
+                }
+              }}
+              title={
+                settings.chatAutoSpeak
+                  ? 'Live Read-Aloud ON: speaks replies sentence-by-sentence while generating'
+                  : 'Turn on Live Read-Aloud to speak replies while the AI is generating text'
+              }
+              className={clsx(
+                'inline-flex h-7 items-center gap-1.5 rounded-[6px] border px-2 text-[11.5px] transition-colors cursor-pointer',
+                settings.chatAutoSpeak
+                  ? 'border-[var(--violet)]/40 bg-[var(--violet-soft)] text-[var(--violet)]'
+                  : 'border-transparent text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-secondary)]'
+              )}
+            >
+              {settings.chatAutoSpeak ? (
+                <Volume2 className="h-3.25 w-3.25" />
+              ) : (
+                <VolumeX className="h-3.25 w-3.25" />
+              )}
+              <span>Speak Live</span>
+            </button>
 
             {/* Compact Context Button for Long Conversations */}
             {activeConversation && activeConversation.messages.length >= 3 && (
@@ -907,19 +1126,54 @@ export function ChatView() {
                       )}
                       <Spinner className="ml-0.5" />
                     </div>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => void cancelChatStream(activeConversation.id)}
-                    >
-                      <Square className="h-3 w-3 text-[var(--danger)]" />
-                      Stop
-                    </Button>
+                    <div className="flex items-center gap-1">
+                      <IconButton
+                        size="sm"
+                        title={
+                          getActiveStreamingSpeech(currentStream.requestId)
+                            ? 'Stop live reading'
+                            : 'Read aloud while generating'
+                        }
+                        onClick={() => {
+                          const existing = getActiveStreamingSpeech(currentStream.requestId)
+                          if (existing) {
+                            existing.cancel()
+                          } else {
+                            const ctl = beginStreamingSpeech({
+                              key: currentStream.requestId,
+                              sourceId: currentStream.assistantMessageId ?? currentStream.requestId,
+                              voiceId: settings.ttsVoiceId || 'auto',
+                              rate: settings.ttsRate ?? 1.0,
+                              onError: (msg) => pushToast('error', msg)
+                            })
+                            if (currentStream.text) ctl.update(currentStream.text)
+                          }
+                        }}
+                      >
+                        {getActiveStreamingSpeech(currentStream.requestId) ? (
+                          <VolumeX className="h-3.25 w-3.25 text-[var(--violet)]" />
+                        ) : (
+                          <Volume2 className="h-3.25 w-3.25" />
+                        )}
+                      </IconButton>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => void cancelChatStream(activeConversation.id)}
+                      >
+                        <Square className="h-3 w-3 text-[var(--danger)]" />
+                        Stop
+                      </Button>
+                    </div>
                   </div>
 
                   <div className="pl-6">
                     {currentStream.text ? (
-                      <MarkdownMessage content={currentStream.text} streaming />
+                      <MarkdownMessage
+                        content={currentStream.text}
+                        streaming
+                        ttsSourceId={currentStream.assistantMessageId ?? currentStream.requestId}
+                      />
                     ) : (
                       <span className="text-[12.5px] text-[var(--fg-muted)]">
                         Generating response…
@@ -938,6 +1192,20 @@ export function ChatView() {
             <div className="mx-auto max-w-[760px]">{composerElement}</div>
           </div>
         </>
+      )}
+
+      {chatFileMapOpen && activeConversation && (
+        <WorkspaceFileMapModal
+          open={chatFileMapOpen}
+          onClose={() => setChatFileMapOpen(false)}
+          scopeType="conversation"
+          scopeTitle={activeConversation.title}
+          fileMaps={chatFileMaps}
+          building={chatFileMapBuilding}
+          progressText={chatFileMapProgress}
+          onRebuild={(force) => void handleBuildChatFileMap(force)}
+          onClear={(folderPath) => void handleClearChatFileMap(folderPath)}
+        />
       )}
     </div>
   )
@@ -1022,7 +1290,7 @@ function DocumentTurn({
           </div>
         ) : (
           <div className="flex items-start justify-between gap-3">
-            <p className="whitespace-pre-wrap text-[13.5px] leading-[1.62] text-[var(--fg-primary)]">
+            <p className="lokos-prose whitespace-pre-wrap leading-[1.62] text-[var(--fg-primary)]">
               {msg.content}
             </p>
 
@@ -1047,7 +1315,41 @@ function DocumentTurn({
     )
   }
 
-  /* Assistant Message — Clean document prose with subtle attribution header & hover actions */
+  /* Assistant Message — Clean document prose with top & bottom telemetry + actions */
+  const renderTelemetryAndActions = (placement: 'top' | 'bottom') => (
+    <div
+      className={clsx(
+        'flex flex-wrap items-center gap-2 transition-opacity duration-120',
+        placement === 'top'
+          ? 'opacity-80 group-hover:opacity-100'
+          : 'justify-between border-t border-[var(--border-hairline)] pt-1.5 opacity-80 group-hover:opacity-100'
+      )}
+    >
+      <span className="font-mono text-[10.5px] text-[var(--fg-muted)] tabular-nums">
+        {msg.latencyMs !== null ? `${msg.latencyMs}ms · ` : ''}
+        {msg.outputTokens !== null ? `${msg.inputTokens ?? '?'}→${msg.outputTokens}t · ` : ''}
+        {msg.estimatedCostUsd !== null ? `~${formatUsd(msg.estimatedCostUsd)} · ` : ''}
+        <RelativeAge timestamp={msg.createdAt} />
+      </span>
+
+      <div className="flex items-center gap-0.5">
+        {msg.content && <SpeakMessageButton messageId={msg.id} content={msg.content} />}
+        <IconButton size="sm" onClick={copy} title="Copy response">
+          {copied ? (
+            <Check className="h-3.25 w-3.25 text-[var(--ok)]" />
+          ) : (
+            <Copy className="h-3.25 w-3.25" />
+          )}
+        </IconButton>
+        {!streamActive && (
+          <IconButton size="sm" onClick={onRegenerate} title="Regenerate with active model">
+            <RefreshCw className="h-3.25 w-3.25" />
+          </IconButton>
+        )}
+      </div>
+    </div>
+  )
+
   return (
     <article className="group space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
@@ -1076,33 +1378,7 @@ function DocumentTurn({
           {msg.status === 'error' && <Badge tone="danger">Failed</Badge>}
         </div>
 
-        {/* Hover-revealed telemetry + actions */}
-        <div className="flex items-center gap-2 opacity-0 transition-opacity duration-120 group-hover:opacity-100">
-          <span className="hidden font-mono text-[10.5px] text-[var(--fg-muted)] tabular-nums sm:inline">
-            {msg.latencyMs !== null ? `${msg.latencyMs}ms` : ''}
-            {msg.outputTokens !== null ? ` · ${msg.inputTokens ?? '?'}→${msg.outputTokens}t` : ''}
-            {msg.estimatedCostUsd !== null ? ` · ~$${msg.estimatedCostUsd.toFixed(5)}` : ''}
-            {` · ${formatRelativeTime(msg.createdAt)}`}
-          </span>
-
-          <div className="flex items-center gap-0.5">
-            {msg.content && (
-              <SpeakMessageButton content={msg.content} />
-            )}
-            <IconButton size="sm" onClick={copy} title="Copy response">
-              {copied ? (
-                <Check className="h-3.25 w-3.25 text-[var(--ok)]" />
-              ) : (
-                <Copy className="h-3.25 w-3.25" />
-              )}
-            </IconButton>
-            {!streamActive && (
-              <IconButton size="sm" onClick={onRegenerate} title="Regenerate with active model">
-                <RefreshCw className="h-3.25 w-3.25" />
-              </IconButton>
-            )}
-          </div>
-        </div>
+        {renderTelemetryAndActions('top')}
       </div>
 
       {showRoute && msg.routingDecision && (
@@ -1111,9 +1387,9 @@ function DocumentTurn({
         </div>
       )}
 
-      <div className="pl-6">
+      <div className="space-y-2 pl-6">
         {msg.content ? (
-          <MarkdownMessage content={msg.content} />
+          <MarkdownMessage content={msg.content} ttsSourceId={msg.id} />
         ) : !msg.errorMessage ? (
           <p className="text-[12.5px] text-[var(--fg-muted)] italic">No output generated.</p>
         ) : null}
@@ -1129,15 +1405,19 @@ function DocumentTurn({
             )}
           </div>
         )}
+
+        {renderTelemetryAndActions('bottom')}
       </div>
     </article>
   )
 }
 
-function SpeakMessageButton({ content }: { content: string }) {
-  const [speakState, setSpeakState] = useState<'idle' | 'buffering' | 'playing'>('idle')
+function SpeakMessageButton({ messageId, content }: { messageId: string; content: string }) {
+  const tts = useTtsPlayback()
   const ttsVoiceId = useAppStore((s) => s.settings.ttsVoiceId)
   const ttsRate = useAppStore((s) => s.settings.ttsRate)
+  const isThisSource = tts.sourceId === messageId
+  const speakState = isThisSource ? tts.status : 'idle'
   return (
     <IconButton
       size="sm"
@@ -1151,14 +1431,11 @@ function SpeakMessageButton({ content }: { content: string }) {
       onClick={() => {
         if (speakState !== 'idle') {
           stopSpeaking()
-          setSpeakState('idle')
         } else {
-          setSpeakState('buffering')
           speakText(content, {
+            sourceId: messageId,
             voiceId: ttsVoiceId,
-            rate: ttsRate,
-            onStart: () => setSpeakState('playing'),
-            onEnd: () => setSpeakState('idle')
+            rate: ttsRate
           })
         }
       }}

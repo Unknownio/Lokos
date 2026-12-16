@@ -3,6 +3,7 @@ import type { Db } from '../db/database'
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
+  fontSize: 'normal',
   localOnlyMode: false,
   allowLanEndpoints: true,
   defaultConfigId: null,
@@ -21,14 +22,19 @@ export const DEFAULT_SETTINGS: AppSettings = {
   routerMaxLatencyMs: null,
   checkUpdatesOnStartup: true,
   autoCompactThresholdTokens: 24000,
-  ttsVoiceId: 'neural:en-US-AvaMultilingualNeural',
-  ttsRate: 1.0
+  ttsVoiceId: 'auto',
+  ttsRate: 1.0,
+  sttProviderId: 'auto',
+  chatAutoSpeak: false,
+  thinkingTimeoutSec: null
 }
 
 function isCompatibleValue(key: keyof AppSettings, val: unknown): boolean {
   switch (key) {
     case 'theme':
       return val === 'dark' || val === 'light' || val === 'system'
+    case 'fontSize':
+      return val === 'small' || val === 'normal' || val === 'large'
     case 'routerLocalityPreference':
       return (
         val === 'balanced' ||
@@ -43,10 +49,12 @@ function isCompatibleValue(key: keyof AppSettings, val: unknown): boolean {
     case 'memoryEnabled':
     case 'routerEnableFallback':
     case 'checkUpdatesOnStartup':
+    case 'chatAutoSpeak':
       return typeof val === 'boolean'
     case 'globalSystemPrompt':
       return typeof val === 'string'
     case 'ttsVoiceId':
+    case 'sttProviderId':
       return typeof val === 'string' && val.length > 0 && val.length <= 240
     case 'ttsRate':
       return typeof val === 'number' && Number.isFinite(val) && val >= 0.5 && val <= 2.0
@@ -63,6 +71,8 @@ function isCompatibleValue(key: keyof AppSettings, val: unknown): boolean {
     case 'routerMaxLatencyMs':
     case 'autoCompactThresholdTokens':
       return val === null || (typeof val === 'number' && Number.isFinite(val))
+    case 'thinkingTimeoutSec':
+      return val === null || (typeof val === 'number' && Number.isFinite(val) && val >= 1 && val <= 3600)
   }
 }
 

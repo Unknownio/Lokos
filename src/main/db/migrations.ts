@@ -383,5 +383,95 @@ export const MIGRATIONS: Migration[] = [
       WHERE id IN ('builtin-agent-coder', 'builtin-agent-computer', 'builtin-agent-analyst')
         AND enabled_tools NOT LIKE '%memory_recall%';
     `
+  },
+  {
+    version: 8,
+    name: 'phase4_cost_ledger_and_agent_tokens',
+    sql: `
+      ALTER TABLE agent_turns ADD COLUMN input_tokens INTEGER;
+      ALTER TABLE agent_turns ADD COLUMN output_tokens INTEGER;
+      ALTER TABLE agent_turns ADD COLUMN estimated_cost_usd REAL;
+
+      CREATE TABLE usage_ledger (
+        id                 TEXT PRIMARY KEY,
+        ts                 INTEGER NOT NULL,
+        config_id          TEXT,
+        provider_kind      TEXT NOT NULL,
+        provider_name      TEXT NOT NULL,
+        locality           TEXT NOT NULL,
+        model_id           TEXT NOT NULL,
+        activity_kind      TEXT NOT NULL,
+        input_tokens       INTEGER NOT NULL,
+        output_tokens      INTEGER NOT NULL,
+        estimated_cost_usd REAL,
+        latency_ms         INTEGER,
+        ok                 INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE INDEX idx_usage_ledger_ts ON usage_ledger(ts DESC);
+      CREATE INDEX idx_usage_ledger_config ON usage_ledger(config_id);
+    `
+  },
+  {
+    version: 9,
+    name: 'phase4_session_isolated_folders_filemap_screenwatch',
+    sql: `
+      ALTER TABLE conversations ADD COLUMN workspace_folders TEXT NOT NULL DEFAULT '[]';
+
+      ALTER TABLE agent_runs ADD COLUMN workspace_folders TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE agent_runs ADD COLUMN screen_watch_enabled INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE agent_runs ADD COLUMN screen_source_id TEXT;
+
+      UPDATE agent_runs
+      SET workspace_folders = COALESCE((SELECT a.workspace_folders FROM agents a WHERE a.id = agent_runs.agent_id), '[]'),
+          screen_watch_enabled = COALESCE((SELECT a.screen_watch_enabled FROM agents a WHERE a.id = agent_runs.agent_id), 0),
+          screen_source_id = (SELECT a.screen_source_id FROM agents a WHERE a.id = agent_runs.agent_id);
+
+      UPDATE agents
+      SET workspace_folders = '[]',
+          screen_watch_enabled = 0,
+          screen_source_id = NULL;
+
+      DROP TABLE IF EXISTS workspace_file_index;
+      CREATE TABLE workspace_file_index (
+        scope_type       TEXT NOT NULL,
+        scope_id         TEXT NOT NULL,
+        folder_path      TEXT NOT NULL,
+        rel_path         TEXT NOT NULL,
+        mtime_ms         INTEGER NOT NULL,
+        size_bytes       INTEGER NOT NULL,
+        purpose          TEXT NOT NULL,
+        indexed_by_model TEXT NOT NULL,
+        updated_at       INTEGER NOT NULL,
+        PRIMARY KEY (scope_type, scope_id, folder_path, rel_path)
+      );
+      CREATE INDEX idx_workspace_file_index_scope ON workspace_file_index(scope_type, scope_id);
+    `
+  },
+  {
+    version: 10,
+    name: 'phase4_kokoro_auto_tts_and_font_size',
+    sql: `
+      UPDATE settings
+      SET value = '"auto"'
+      WHERE key = 'ttsVoiceId' AND value = '"neural:en-US-AvaMultilingualNeural"';
+    `
+  },
+  {
+    version: 11,
+    name: 'phase5_documents_uploaded_and_modified_hub',
+    sql: `
+      CREATE TABLE user_documents (
+        id         TEXT PRIMARY KEY,
+        name       TEXT NOT NULL,
+        mime_type  TEXT NOT NULL,
+        kind       TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        data       TEXT NOT NULL,
+        notes      TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_user_documents_updated ON user_documents(updated_at DESC);
+    `
   }
 ]

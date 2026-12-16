@@ -1,4 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import {
+  computeUsdCost,
+  estimateTokensFromMessages,
+  estimateTokensFromText,
+  resolveCatalogPricing
+} from '@shared/model-pricing'
 import { PROVIDER_CATALOG } from '@shared/provider-catalog'
 import type {
   ChatMessage,
@@ -24,6 +30,7 @@ import type { ProviderContext, ProviderRuntimeConfig } from '../providers/types'
 import type { CredentialStore } from '../security/credentials'
 import { classifyHostLiteral, PolicyError, toNetworkLocality, validateBaseUrl } from '../security/network-policy'
 import type { ActivityService } from './activity-service'
+import type { SettingsService } from './settings-service'
 import type { Logger } from '../logger'
 
 interface ConfigRow {
@@ -65,6 +72,42 @@ function literalLocality(baseUrl: string): NetworkLocality {
   }
 }
 
+/**
+ * Returns true while the model is still in its pre-answer / thinking phase:
+ * - No tokens emitted yet (silent server-side reasoning or prefill)
+ * - Streaming structured `{ type: 'thinking' }` chunks
+ * - Inside an open `<think>...</think>` or `<thought>...</thought>` block that has not closed yet
+ */
+export function isStillInThinkingPhase(
+  accumulatedText: string,
+  structuredThinkOpen: boolean
+): boolean {
+  if (structuredThinkOpen) return true
+  const trimmed = accumulatedText.trimStart()
+  if (trimmed.length === 0) return true
+  const lower = trimmed.toLowerCase()
+  if (
+    (lower.length < 7 && '<think>'.startsWith(lower)) ||
+    (lower.length < 9 && '<thought>'.startsWith(lower))
+  ) {
+    return true
+  }
+  if (/^<think(?:\s|>)/i.test(trimmed)) {
+    return !/<\/think>/i.test(trimmed)
+  }
+  if (/^<thought(?:\s|>)/i.test(trimmed)) {
+    return !/<\/thought>/i.test(trimmed)
+  }
+  return false
+}
+
+const BACKGROUND_UTILITY_ACTIVITIES = new Set([
+  'memory.extract',
+  'agent.filemap',
+  'chat.compact',
+  'agent.compact'
+])
+
 export class ProviderService {
   private readonly active = new Map<string, AbortController>()
 
@@ -73,8 +116,28 @@ export class ProviderService {
     private readonly credentials: CredentialStore,
     private readonly http: HttpClient,
     private readonly activity: ActivityService,
-    private readonly log: Logger
+    private readonly log: Logger,
+    private readonly settings?: SettingsService
   ) {}
+
+  private getThinkingTimeoutSec(): number | null {
+    if (this.settings) return this.settings.get().thinkingTimeoutSec
+    try {
+      const row = this.db
+        .prepare("SELECT value FROM settings WHERE key = 'thinkingTimeoutSec'")
+        .get() as { value: string } | undefined
+      if (!row) return null
+      const parsed = JSON.parse(row.value)
+      return typeof parsed === 'number' &&
+        Number.isFinite(parsed) &&
+        parsed >= 1 &&
+        parsed <= 3600
+        ? parsed
+        : null
+    } catch {
+      return null
+    }
+  }
 
   /* ------------------------------ CRUD ------------------------------ */
 
@@ -310,7 +373,18 @@ export class ProviderService {
   cachedModels(id: string): ModelInfo[] {
     const r = this.row(id)
     const rows = this.db.prepare('SELECT data FROM provider_models WHERE config_id = ? ORDER BY model_id').all(id) as { data: string }[]
-    const parsed = rows.map((row) => JSON.parse(row.data) as ModelInfo)
+    const parsed = rows.map((row) => {
+      const m = JSON.parse(row.data) as ModelInfo
+      if (
+        m.type === 'chat' &&
+        /(whisper|tts|transcribe|audio-preview|realtime|kokoro|piper|speaches|openedai-speech|parakeet|canary)/i.test(
+          m.modelId
+        )
+      ) {
+        return { ...m, type: 'audio' as const }
+      }
+      return m
+    })
     if (r.kind === 'gemini') {
       return parsed.filter((m) =>
         isUsableActiveGeminiModel(m.modelId, { description: m.description })
@@ -350,6 +424,20 @@ export class ProviderService {
               .run(preferredFree.modelId, Date.now(), id)
           }
         }
+
+        // Auto-select Systran/faster-whisper-small on Speaches / Whisper STT endpoints when default_model is unset
+        if (
+          r.kind === 'openai-compatible' &&
+          !r.default_model &&
+          models.length > 0 &&
+          /speaches|faster-whisper|:8000\b/i.test(`${r.name} ${r.base_url}`)
+        ) {
+          const preferredWhisper =
+            models.find((m) => m.modelId === 'Systran/faster-whisper-small') ?? models[0]!
+          this.db
+            .prepare('UPDATE provider_configs SET default_model = ?, updated_at = ? WHERE id = ?')
+            .run(preferredWhisper.modelId, Date.now(), id)
+        }
       })
       this.activity.record('models.refresh', id, true, `${r.name}: ${models.length} model(s) discovered`)
       return models
@@ -387,35 +475,284 @@ export class ProviderService {
       }, timeoutOverrideMs)
     }
 
+    const isBackgroundUtility = BACKGROUND_UTILITY_ACTIVITIES.has(activityKind)
+    const thinkingTimeoutSec = !isBackgroundUtility ? this.getThinkingTimeoutSec() : null
+    const thinkingLimitMs =
+      thinkingTimeoutSec !== null && thinkingTimeoutSec > 0
+        ? Math.round(thinkingTimeoutSec * 1000)
+        : null
+
+    const phase1Controller = new AbortController()
+    const onOuterAbort = () => phase1Controller.abort()
+    controller.signal.addEventListener('abort', onOuterAbort, { once: true })
+
+    let thinkingTimer: NodeJS.Timeout | null = null
+    let thinkingLimitTriggered = false
+    const disarmThinkingTimer = () => {
+      if (thinkingTimer) {
+        clearTimeout(thinkingTimer)
+        thinkingTimer = null
+      }
+    }
+
     const started = performance.now()
     let firstToken: number | null = null
     let text = ''
+    let structuredThinkOpen = false
     let usage: TokenUsage = { inputTokens: null, outputTokens: null }
     let finish: string | null = null
+
+    if (thinkingLimitMs !== null) {
+      thinkingTimer = setTimeout(() => {
+        thinkingTimer = null
+        if (
+          !controller.signal.aborted &&
+          !execTimedOut &&
+          isStillInThinkingPhase(text, structuredThinkOpen)
+        ) {
+          thinkingLimitTriggered = true
+          phase1Controller.abort()
+        }
+      }, thinkingLimitMs)
+    }
+
     try {
-      const baseCtx = this.context(id, controller.signal)
-      const ctx =
+      const adapter = getAdapter(r.kind)
+      const basePhase1Ctx = this.context(id, phase1Controller.signal)
+      const effectiveStreamTimeoutMs =
         timeoutOverrideMs && timeoutOverrideMs > 0
-          ? {
-              ...baseCtx,
-              config: {
-                ...baseCtx.config,
-                timeoutMs: Math.min(baseCtx.config.timeoutMs, timeoutOverrideMs)
+          ? Math.min(basePhase1Ctx.config.timeoutMs, timeoutOverrideMs)
+          : !isBackgroundUtility
+            ? thinkingLimitMs === null
+              ? Math.max(basePhase1Ctx.config.timeoutMs, 3_600_000)
+              : Math.max(basePhase1Ctx.config.timeoutMs, thinkingLimitMs + 60_000)
+            : basePhase1Ctx.config.timeoutMs
+
+      const phase1Ctx: ProviderContext = {
+        ...basePhase1Ctx,
+        config: {
+          ...basePhase1Ctx.config,
+          timeoutMs: effectiveStreamTimeoutMs
+        }
+      }
+
+      try {
+        for await (const ev of adapter.streamChat(phase1Ctx, { model, messages, params })) {
+          if (ev.type === 'thinking') {
+            if (isBackgroundUtility) continue
+            if (firstToken === null) firstToken = Math.round(performance.now() - started)
+            const chunkText = structuredThinkOpen ? ev.text : `<think>\n${ev.text}`
+            structuredThinkOpen = true
+            text += chunkText
+            onEvent({ type: 'delta', text: chunkText })
+          } else if (ev.type === 'delta') {
+            if (firstToken === null) firstToken = Math.round(performance.now() - started)
+            if (structuredThinkOpen) {
+              structuredThinkOpen = false
+              const closePrefix = '\n</think>\n\n'
+              text += closePrefix
+              onEvent({ type: 'delta', text: closePrefix })
+            }
+            text += ev.text
+            if (thinkingTimer && !isStillInThinkingPhase(text, structuredThinkOpen)) {
+              disarmThinkingTimer()
+            }
+            onEvent(ev)
+          } else if (ev.type === 'usage') {
+            usage = ev.usage
+            onEvent(ev)
+          } else if (ev.type === 'done') {
+            disarmThinkingTimer()
+            if (structuredThinkOpen) {
+              structuredThinkOpen = false
+              const closeSuffix = '\n</think>\n'
+              text += closeSuffix
+              onEvent({ type: 'delta', text: closeSuffix })
+            }
+            finish = ev.finishReason
+            onEvent(ev)
+          } else {
+            onEvent(ev)
+          }
+        }
+      } catch (phase1Err) {
+        disarmThinkingTimer()
+        if (!thinkingLimitTriggered || controller.signal.aborted || execTimedOut) {
+          throw phase1Err
+        }
+
+        // Thinking limit reached: close the active thought block and instruct the model to answer immediately
+        structuredThinkOpen = false
+        const rawThoughtBody = text
+          .replace(/^\s*<(?:think|thought)(?:\s[^>]*)?>/i, '')
+          .replace(/<\/(?:think|thought)>\s*$/i, '')
+          .trim()
+
+        const trimmedSoFar = text.trimStart()
+        const openedInlineTag = /^<(?:think|thought)(?:\s|>)/i.test(trimmedSoFar)
+        const closeTag = /^<thought(?:\s|>)/i.test(trimmedSoFar) ? '</thought>' : '</think>'
+        const noticeChunk = openedInlineTag
+          ? `\n\n*[Thinking time limit (${thinkingTimeoutSec}s) reached — ending thinking phase…]*\n${closeTag}\n\n`
+          : `<think>\n*[Thinking time limit (${thinkingTimeoutSec}s) reached — requesting direct answer…]*\n</think>\n\n`
+
+        if (firstToken === null) firstToken = Math.round(performance.now() - started)
+        text += noticeChunk
+        onEvent({ type: 'delta', text: noticeChunk })
+
+        const clippedThought =
+          rawThoughtBody.length > 8000 ? rawThoughtBody.slice(-8000) : rawThoughtBody
+        const continuationMessages: ChatMessage[] = [
+          ...messages,
+          ...(clippedThought
+            ? [
+                {
+                  role: 'assistant' as const,
+                  content: [{ type: 'text' as const, text: `<think>\n${clippedThought}\n</think>` }]
+                }
+              ]
+            : []),
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `/no_think\n[Client directive: Thinking time limit (${thinkingTimeoutSec}s) reached. End your thinking phase now — do NOT open another <think> block or output internal reasoning. Provide your direct final response (or <tool_call> if needed) immediately based on your thoughts so far.]`
+              }
+            ]
+          }
+        ]
+
+        const phase1Usage: TokenUsage = { ...usage }
+        const basePhase2Ctx = this.context(id, controller.signal)
+        const phase2TimeoutMs =
+          timeoutOverrideMs && timeoutOverrideMs > 0
+            ? Math.min(basePhase2Ctx.config.timeoutMs, timeoutOverrideMs)
+            : Math.max(basePhase2Ctx.config.timeoutMs, (thinkingLimitMs ?? 60_000) + 60_000)
+        const phase2Ctx: ProviderContext = {
+          ...basePhase2Ctx,
+          config: {
+            ...basePhase2Ctx.config,
+            timeoutMs: phase2TimeoutMs
+          }
+        }
+
+        let p2Buf = ''
+        let p2Flushed = false
+        let phase2Usage: TokenUsage = { inputTokens: null, outputTokens: null }
+
+        for await (const ev of adapter.streamChat(phase2Ctx, {
+          model,
+          messages: continuationMessages,
+          params: { ...params, suppressThinking: true }
+        })) {
+          if (ev.type === 'thinking') {
+            // Suppress any further structured thinking tokens during the post-limit answer stream
+            continue
+          } else if (ev.type === 'delta') {
+            if (p2Flushed) {
+              text += ev.text
+              onEvent(ev)
+            } else {
+              p2Buf += ev.text
+              const p2Trim = p2Buf.trimStart()
+              const p2Lower = p2Trim.toLowerCase()
+              if (p2Trim.length === 0) {
+                continue
+              }
+              if (
+                (p2Lower.length < 7 && '<think>'.startsWith(p2Lower)) ||
+                (p2Lower.length < 9 && '<thought>'.startsWith(p2Lower))
+              ) {
+                continue
+              }
+              if (/^<(?:think|thought)(?:\s|>)/i.test(p2Trim)) {
+                const closedMatch =
+                  /^<(?:think|thought)(?:\s[^>]*)?>[\s\S]*?<\/(?:think|thought)>\s*([\s\S]*)$/i.exec(
+                    p2Trim
+                  )
+                if (closedMatch) {
+                  p2Flushed = true
+                  p2Buf = ''
+                  const remainder = closedMatch[1] ?? ''
+                  if (remainder) {
+                    text += remainder
+                    onEvent({ type: 'delta', text: remainder })
+                  }
+                } else if (p2Buf.length > 4000) {
+                  p2Flushed = true
+                  const unwrapped = p2Trim.replace(/^<(?:think|thought)(?:\s[^>]*)?>\s*/i, '')
+                  p2Buf = ''
+                  if (unwrapped) {
+                    text += unwrapped
+                    onEvent({ type: 'delta', text: unwrapped })
+                  }
+                }
+              } else {
+                p2Flushed = true
+                const cleanStart = p2Buf.replace(/^\s+/, '')
+                p2Buf = ''
+                if (cleanStart) {
+                  text += cleanStart
+                  onEvent({ type: 'delta', text: cleanStart })
+                }
               }
             }
-          : baseCtx
-      for await (const ev of getAdapter(r.kind).streamChat(ctx, { model, messages, params })) {
-        if (ev.type === 'delta') {
-          if (firstToken === null) firstToken = Math.round(performance.now() - started)
-          text += ev.text
-        } else if (ev.type === 'usage') usage = ev.usage
-        else if (ev.type === 'done') finish = ev.finishReason
-        onEvent(ev)
+          } else if (ev.type === 'usage') {
+            phase2Usage = ev.usage
+          } else if (ev.type === 'done') {
+            finish = ev.finishReason
+          }
+        }
+
+        if (!p2Flushed && p2Buf.trim()) {
+          const fallbackAnswer = p2Buf
+            .replace(/^\s*<(?:think|thought)(?:\s[^>]*)?>\s*/i, '')
+            .replace(/\s*<\/(?:think|thought)>\s*$/i, '')
+            .trim()
+          if (fallbackAnswer) {
+            text += fallbackAnswer
+            onEvent({ type: 'delta', text: fallbackAnswer })
+          }
+        }
+
+        const combinedInput =
+          phase1Usage.inputTokens !== null || phase2Usage.inputTokens !== null
+            ? (phase1Usage.inputTokens ?? estimateTokensFromMessages(messages)) +
+              (phase2Usage.inputTokens ?? estimateTokensFromMessages(continuationMessages))
+            : null
+        const combinedOutput =
+          phase1Usage.outputTokens !== null || phase2Usage.outputTokens !== null
+            ? (phase1Usage.outputTokens ?? estimateTokensFromText(rawThoughtBody)) +
+              (phase2Usage.outputTokens ?? 0)
+            : null
+        usage = { inputTokens: combinedInput, outputTokens: combinedOutput }
+        if (combinedInput !== null || combinedOutput !== null) {
+          onEvent({ type: 'usage', usage })
+        }
+        onEvent({ type: 'done', finishReason: finish ?? 'stop' })
       }
+
       const latency = Math.round(performance.now() - started)
+      const finalInputTokens =
+        usage.inputTokens !== null ? usage.inputTokens : estimateTokensFromMessages(messages)
+      const finalOutputTokens =
+        usage.outputTokens !== null ? usage.outputTokens : estimateTokensFromText(text)
+      if (usage.inputTokens === null || usage.outputTokens === null) {
+        usage = { inputTokens: finalInputTokens, outputTokens: finalOutputTokens }
+      }
+      this.recordLedger(r, model, activityKind, finalInputTokens, finalOutputTokens, latency, true)
       this.activity.record(activityKind, id, true, `${r.name} · ${model}: ${latency} ms, ${usage.outputTokens ?? '?'} output tokens`)
       return { text, usage, latencyMs: latency, firstTokenMs: firstToken, finishReason: finish }
     } catch (e) {
+      disarmThinkingTimer()
+      if (text.length > 0 || usage.inputTokens !== null || usage.outputTokens !== null) {
+        const partialLatency = Math.round(performance.now() - started)
+        const partialIn =
+          usage.inputTokens !== null ? usage.inputTokens : estimateTokensFromMessages(messages)
+        const partialOut =
+          usage.outputTokens !== null ? usage.outputTokens : estimateTokensFromText(text)
+        this.recordLedger(r, model, activityKind, partialIn, partialOut, partialLatency, false)
+      }
       const pe = execTimedOut
         ? new ProviderError(
             'timeout',
@@ -426,6 +763,8 @@ export class ProviderService {
       onEvent({ type: 'error', message: pe.message })
       throw pe
     } finally {
+      disarmThinkingTimer()
+      controller.signal.removeEventListener('abort', onOuterAbort)
       if (execTimer) clearTimeout(execTimer)
       this.active.delete(requestId)
     }
@@ -479,5 +818,59 @@ export class ProviderService {
 
   cancelAll(): void {
     for (const c of this.active.values()) c.abort()
+  }
+
+  private recordLedger(
+    r: ConfigRow,
+    modelId: string,
+    activityKind: string,
+    inputTokens: number,
+    outputTokens: number,
+    latencyMs: number,
+    ok: boolean
+  ): void {
+    try {
+      const params = JSON.parse(r.params || '{}') as Record<string, unknown>
+      const locality = computeLocality(r.kind, params, r.network_locality)
+      const cached = this.cachedModels(r.id).find((m) => m.modelId === modelId)
+      const isFree =
+        locality === 'local' ||
+        (r.kind === 'gemini' && params.freeTier === true) ||
+        cached?.details.free === true ||
+        modelId.toLowerCase().endsWith(':free')
+      const pricing =
+        cached?.pricing ??
+        resolveCatalogPricing({
+          modelId,
+          locality,
+          providerKind: r.kind,
+          isFree
+        })
+      const estCost = isFree ? 0 : computeUsdCost(inputTokens, outputTokens, pricing)
+      this.db
+        .prepare(
+          `INSERT INTO usage_ledger (
+             id, ts, config_id, provider_kind, provider_name, locality, model_id,
+             activity_kind, input_tokens, output_tokens, estimated_cost_usd, latency_ms, ok
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          randomUUID(),
+          Date.now(),
+          r.id,
+          r.kind,
+          r.name,
+          locality,
+          modelId,
+          activityKind,
+          inputTokens,
+          outputTokens,
+          estCost,
+          latencyMs,
+          ok ? 1 : 0
+        )
+    } catch {
+      // Never fail inference if ledger write encounters an error
+    }
   }
 }

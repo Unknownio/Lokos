@@ -1,3 +1,4 @@
+import { resolveCatalogPricing } from '@shared/model-pricing'
 import type {
   ModelAvailability,
   ModelCapabilities,
@@ -88,6 +89,14 @@ export class ModelRegistryService {
     const ctxOverride = pref?.context_window_override ?? null
     const favorite = pref?.favorite === 1
     const isFree = isFreeModel(model, provider.locality, provider)
+    const effectivePricing =
+      model.pricing ??
+      resolveCatalogPricing({
+        modelId: model.modelId,
+        locality: provider.locality,
+        providerKind: provider.kind,
+        isFree
+      })
     const hiddenOverride =
       pref?.hidden === 1 ? true : pref?.hidden === 0 ? false : null
     const defaultHiddenByOpenRouterFree =
@@ -99,6 +108,7 @@ export class ModelRegistryService {
 
     return {
       ...model,
+      pricing: effectivePricing,
       locality: provider.locality,
       contextWindow: ctxOverride ?? model.contextWindow,
       capabilities: mergeCapabilities(model.capabilities, overrides),

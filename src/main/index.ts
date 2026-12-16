@@ -26,8 +26,10 @@ import {
   createWorkspaceFolderSnapshot,
   type DesktopPlatformBridge
 } from './services/agent-tools-service'
+import { AnalyticsService } from './services/analytics-service'
 import { ComparisonService } from './services/comparison-service'
 import { ConversationService } from './services/conversation-service'
+import { DocumentService } from './services/document-service'
 import { MemoryService } from './services/memory-service'
 import { ModelRegistryService } from './services/model-registry-service'
 import { PromptService } from './services/prompt-service'
@@ -169,7 +171,7 @@ app
   const settings = new SettingsService(db)
   const http = new HttpClient(() => settings.get())
   const activity = new ActivityService(db)
-  const providers = new ProviderService(db, credentials, http, activity, createLogger('providers'))
+  const providers = new ProviderService(db, credentials, http, activity, createLogger('providers'), settings)
   const registry = new ModelRegistryService(db, providers)
   const prompts = new PromptService(db)
   const memory = new MemoryService(db)
@@ -184,8 +186,13 @@ app
     router
   )
   const comparison = new ComparisonService(db, providers, registry, conversations, memory, settings)
+  const analytics = new AnalyticsService(db, providers, registry, credentials, settings, http)
   const updates = new UpdateService(appVersion(), http, settings, createLogger('updates'))
   const voiceTts = new VoiceTtsService(settings, providers, credentials, http)
+  const documents = new DocumentService(db, userData, {
+    openPath: (targetPath) => shell.openPath(targetPath),
+    showItemInFolder: (targetPath) => shell.showItemInFolder(targetPath)
+  })
 
   const desktopBridge: DesktopPlatformBridge = {
     async listScreenSources() {
@@ -208,21 +215,26 @@ app
         })
     },
     async captureScreen(sourceId) {
+      const wantsWindow = Boolean(sourceId && sourceId.startsWith('window:'))
       const sources = await desktopCapturer.getSources({
-        types: ['screen', 'window'],
+        types: wantsWindow ? ['window', 'screen'] : ['screen'],
         thumbnailSize: { width: 1280, height: 720 }
       })
-      const picked =
-        (sourceId ? sources.find((s) => s.id === sourceId) : undefined) ??
-        sources.find((s) => s.id.startsWith('screen:')) ??
-        sources[0]
-      if (!picked || picked.thumbnail.isEmpty()) {
-        throw new Error('Could not capture screen frame (no active display source available).')
+      const nonEmpty = sources.filter((s) => !s.thumbnail.isEmpty())
+      const exactMatch = sourceId ? nonEmpty.find((s) => s.id === sourceId) : undefined
+      const fallbackScreen = nonEmpty.find((s) => s.id.startsWith('screen:')) ?? nonEmpty[0]
+      const picked = exactMatch ?? fallbackScreen
+      if (!picked) {
+        throw new Error(
+          'Could not capture screen frame (display is locked, minimized, or blocked by OS permissions).'
+        )
       }
       const sz = picked.thumbnail.getSize()
+      const fellBackFromClosedWindow = Boolean(wantsWindow && !exactMatch)
+      const baseName = picked.name || (picked.id.startsWith('screen:') ? 'Entire screen' : 'Window')
       return {
         sourceId: picked.id,
-        sourceName: picked.name || 'Screen',
+        sourceName: fellBackFromClosedWindow ? `${baseName} (window unavailable)` : baseName,
         mimeType: 'image/jpeg',
         dataBase64: picked.thumbnail.toJPEG(78).toString('base64'),
         width: sz.width,
@@ -477,15 +489,18 @@ app
     },
     'agents:runs:list': ({ agentId }) => agents.listRuns(agentId),
     'agents:runs:get': ({ id }) => agents.getRun(id),
-    'agents:runs:create': ({ agentId, title }) => agents.createRun(agentId, title),
+    'agents:runs:create': ({ agentId, title, workspaceFolders }) =>
+      agents.createRun(agentId, title, workspaceFolders),
+    'agents:runs:update': ({ id, patch }) => agents.updateRun(id, patch),
     'agents:runs:delete': ({ id }) => agents.deleteRun(id),
     'agents:runs:compact': ({ id, keepRecentTurns }) => agents.compactRun(id, keepRecentTurns),
     'agents:runs:clearCompaction': ({ id }) => agents.clearRunCompaction(id),
-    'agents:fileMap:get': ({ agentId }) => agents.getWorkspaceFileMaps(agentId),
-    'agents:fileMap:build': ({ requestId, agentId, force }, { sender }) =>
-      agents.buildWorkspaceFileMaps({ requestId, agentId, force }, (progress) =>
+    'agents:fileMap:get': (input) => agents.getWorkspaceFileMaps(input),
+    'agents:fileMap:build': (input, { sender }) =>
+      agents.buildWorkspaceFileMaps(input, (progress) =>
         sendEvent(sender, 'agents:fileMapProgress', progress)
       ),
+    'agents:fileMap:clear': (input) => agents.clearWorkspaceFileMaps(input),
     'agents:execute': (input, { sender }) =>
       agents.executeRun(input, (streamPayload) =>
         sendEvent(sender, 'agents:stream', streamPayload)
@@ -501,7 +516,14 @@ app
     'voice:voices': () => voiceTts.listVoices(),
     'voice:synthesize': (input) => voiceTts.synthesize(input),
 
-    'activity:recent': ({ limit }) => activity.recent(limit)
+    'activity:recent': ({ limit }) => activity.recent(limit),
+    'analytics:summary': ({ refreshBilling }) => analytics.getSummary({ refreshBilling }),
+    'documents:list': () => documents.listAll(),
+    'documents:get': ({ id }) => documents.getDetail(id),
+    'documents:upload': (input) => documents.upload(input),
+    'documents:saveContent': (input) => documents.saveContent(input),
+    'documents:delete': ({ id }) => documents.deleteLibraryDocument(id),
+    'documents:openOnComputer': (input) => documents.openOnComputer(input)
   }
   registerIpc(handlers, isTrustedUrl, createLogger('ipc'))
 

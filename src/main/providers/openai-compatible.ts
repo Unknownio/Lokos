@@ -21,7 +21,9 @@ export function inferTypeFromId(id: string): ModelInfo['type'] {
   const s = id.toLowerCase()
   if (/embed/.test(s)) return 'embedding'
   if (/(^|\/)(dall-e|gpt-image|imagen|stable-diffusion|sdxl|flux)/.test(s)) return 'image'
-  if (/(whisper|tts|transcribe|audio-preview|realtime)/.test(s)) return 'audio'
+  if (/(whisper|tts|transcribe|audio-preview|realtime|kokoro|piper|speaches|openedai-speech|parakeet|canary)/.test(s)) {
+    return 'audio'
+  }
   if (/(moderation|rerank)/.test(s)) return 'other'
   return 'chat'
 }
@@ -42,7 +44,14 @@ export function toOpenAIMessages(messages: ChatMessage[]): unknown[] {
 }
 
 interface OpenAIStreamChunk {
-  choices?: { delta?: { content?: string | null }; finish_reason?: string | null }[]
+  choices?: {
+    delta?: {
+      content?: string | null
+      reasoning_content?: string | null
+      reasoning?: string | null
+    }
+    finish_reason?: string | null
+  }[]
   usage?: { prompt_tokens?: number; completion_tokens?: number } | null
   error?: { message?: string } | string
 }
@@ -153,6 +162,8 @@ export abstract class OpenAICompatibleAdapter implements ProviderAdapter {
         throw new ProviderError('server', `${this.label}: ${m}`)
       }
       const choice = chunk.choices?.[0]
+      const reasoning = choice?.delta?.reasoning_content ?? choice?.delta?.reasoning
+      if (reasoning) yield { type: 'thinking', text: reasoning }
       const text = choice?.delta?.content
       if (text) yield { type: 'delta', text }
       if (choice?.finish_reason) finish = choice.finish_reason

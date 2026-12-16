@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import {
+  computeUsdCost,
+  resolveCatalogPricing
+} from '@shared/model-pricing'
 import type {
   ChatContentPart,
   ChatMessage,
@@ -43,6 +47,7 @@ interface ConvRow {
   model_id: string | null
   system_prompt: string
   params: string
+  workspace_folders?: string
   compacted_summary: string | null
   compacted_up_to_seq: number | null
   compacted_at: number | null
@@ -185,6 +190,12 @@ export class ConversationService {
     } catch {
       params = {}
     }
+    let workspaceFolders: string[] = []
+    try {
+      workspaceFolders = JSON.parse(r.workspace_folders || '[]') as string[]
+    } catch {
+      workspaceFolders = []
+    }
 
     return {
       id: r.id,
@@ -196,6 +207,7 @@ export class ConversationService {
       modelId: r.model_id,
       systemPrompt: r.system_prompt,
       params,
+      workspaceFolders,
       messageCount: stat.cnt,
       lastMessagePreview: stat.preview,
       compactedSummary: r.compacted_summary ?? null,
@@ -269,6 +281,30 @@ export class ConversationService {
           routingDecision = null
         }
       }
+      let inputTokens = m.input_tokens
+      let outputTokens = m.output_tokens
+      let estimatedCostUsd = m.estimated_cost_usd
+      if (m.role === 'assistant' && estimatedCostUsd === null && m.model_id) {
+        if (outputTokens === null && m.content) {
+          outputTokens = estimateTokensFromText(m.content)
+        }
+        if (inputTokens === null && outputTokens !== null) {
+          const prevUser = [...rows]
+            .filter((x) => x.seq < m.seq && x.role === 'user')
+            .pop()
+          inputTokens = estimateTokensFromText(prevUser?.content ?? 'prompt')
+        }
+        const regModel = m.config_id ? this.registry.getModel(m.config_id, m.model_id) : null
+        const pricing =
+          regModel?.pricing ??
+          resolveCatalogPricing({
+            modelId: m.model_id,
+            locality: m.locality,
+            providerKind: m.provider_kind,
+            isFree: m.locality === 'local' || regModel?.isFree === true
+          })
+        estimatedCostUsd = computeUsdCost(inputTokens, outputTokens, pricing)
+      }
       return {
         id: m.id,
         conversationId: m.conversation_id,
@@ -283,9 +319,9 @@ export class ConversationService {
         modelId: m.model_id,
         status: m.status,
         errorMessage: m.error_message,
-        inputTokens: m.input_tokens,
-        outputTokens: m.output_tokens,
-        estimatedCostUsd: m.estimated_cost_usd,
+        inputTokens,
+        outputTokens,
+        estimatedCostUsd,
         latencyMs: m.latency_ms,
         firstTokenMs: m.first_token_ms,
         finishReason: m.finish_reason,
@@ -308,6 +344,7 @@ export class ConversationService {
     modelId?: string | null
     systemPrompt?: string
     params?: GenerationParams
+    workspaceFolders?: string[]
   }): ConversationDetailDTO {
     const s = this.settings.get()
     const id = randomUUID()
@@ -327,11 +364,14 @@ export class ConversationService {
           ? input.modelId
           : s.defaultModelId
     const title = input.title?.trim() || 'New Conversation'
+    const foldersJson = JSON.stringify(
+      (input.workspaceFolders ?? []).map((f) => f.trim()).filter(Boolean)
+    )
 
     this.db
       .prepare(
-        `INSERT INTO conversations (id, title, folder_id, pinned, archived, config_id, model_id, system_prompt, params, created_at, updated_at)
-         VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO conversations (id, title, folder_id, pinned, archived, config_id, model_id, system_prompt, params, workspace_folders, created_at, updated_at)
+         VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -341,6 +381,7 @@ export class ConversationService {
         modelId,
         input.systemPrompt ?? '',
         JSON.stringify(defaultParams),
+        foldersJson,
         now,
         now
       )
@@ -411,11 +452,15 @@ export class ConversationService {
           : r.model_id
     const nextSystem = patch.systemPrompt !== undefined ? patch.systemPrompt : r.system_prompt
     const nextParams = patch.params !== undefined ? JSON.stringify(patch.params) : r.params
+    const nextFolders =
+      patch.workspaceFolders !== undefined
+        ? JSON.stringify(patch.workspaceFolders.map((f) => f.trim()).filter(Boolean))
+        : (r.workspace_folders ?? '[]')
 
     this.db
       .prepare(
         `UPDATE conversations
-         SET title = ?, folder_id = ?, pinned = ?, archived = ?, config_id = ?, model_id = ?, system_prompt = ?, params = ?, updated_at = ?
+         SET title = ?, folder_id = ?, pinned = ?, archived = ?, config_id = ?, model_id = ?, system_prompt = ?, params = ?, workspace_folders = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
@@ -427,15 +472,29 @@ export class ConversationService {
         nextModel,
         nextSystem,
         nextParams,
+        nextFolders,
         Date.now(),
         id
       )
+    if (patch.workspaceFolders !== undefined) {
+      const kept = new Set(patch.workspaceFolders.map((f) => f.trim()).filter(Boolean))
+      if (kept.size === 0) {
+        this.db
+          .prepare(`DELETE FROM workspace_file_index WHERE scope_type = 'conversation' AND scope_id = ?`)
+          .run(id)
+      }
+    }
     return this.toSummary(this.convRow(id))
   }
 
   deleteConversation(id: string): void {
     this.convRow(id)
-    this.db.prepare('DELETE FROM conversations WHERE id = ?').run(id)
+    tx(this.db, () => {
+      this.db
+        .prepare(`DELETE FROM workspace_file_index WHERE scope_type = 'conversation' AND scope_id = ?`)
+        .run(id)
+      this.db.prepare('DELETE FROM conversations WHERE id = ?').run(id)
+    })
   }
 
   exportConversation(id: string, format: 'markdown' | 'json'): { filename: string; content: string } {
@@ -538,6 +597,33 @@ export class ConversationService {
       sections.push(conv.system_prompt.trim())
     }
 
+    let convFolders: string[] = []
+    try {
+      convFolders = JSON.parse(conv.workspace_folders || '[]') as string[]
+    } catch {
+      convFolders = []
+    }
+    if (convFolders.length > 0) {
+      const mapRows = this.db
+        .prepare(
+          `SELECT folder_path, rel_path, purpose
+           FROM workspace_file_index
+           WHERE scope_type = 'conversation' AND scope_id = ?
+           ORDER BY folder_path ASC, rel_path ASC
+           LIMIT 180`
+        )
+        .all(conv.id) as { folder_path: string; rel_path: string; purpose: string }[]
+      const folderHeader = `Attached Working Folder(s) for this Chat:\n${convFolders.map((f) => `- ${f}`).join('\n')}`
+      if (mapRows.length > 0) {
+        const lines = mapRows.map((r) => `- ${r.rel_path} — ${r.purpose}`).join('\n')
+        sections.push(
+          `${folderHeader}\n\n## Isolated Chat File Map ($0 Pre-Indexed)\n${lines}`
+        )
+      } else {
+        sections.push(folderHeader)
+      }
+    }
+
     if (s.memoryEnabled) {
       const { block } = this.memory.buildMemoryContextForPrompt(queryContext, 14, true)
       if (block) {
@@ -575,6 +661,9 @@ export class ConversationService {
         (m) =>
           m.providerEnabled &&
           m.type !== 'embedding' &&
+          m.type !== 'image' &&
+          m.type !== 'audio' &&
+          m.type !== 'other' &&
           !m.hidden &&
           (!requireLocal || m.locality === 'local')
       )
@@ -799,7 +888,12 @@ export class ConversationService {
 
       const parts: ChatContentPart[] = []
       const textChunks: string[] = []
-      if (m.content.trim()) textChunks.push(m.content)
+      const wireContent =
+        m.role === 'assistant'
+          ? m.content.replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\1>\s*/gi, '').trim() ||
+            m.content.trim()
+          : m.content.trim()
+      if (wireContent) textChunks.push(wireContent)
 
       for (const att of m.attachments) {
         if (att.kind === 'text') {
@@ -965,8 +1059,12 @@ export class ConversationService {
       )
 
       let finalResult = step1
+      const step1WithoutThink = step1.text.replace(
+        /^\s*<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\1>\s*/i,
+        ''
+      )
       const memCheckMatch = memEnabled
-        ? /^\s*<memory_check>([\s\S]*?)<\/memory_check>([\s\S]*)$/i.exec(step1.text)
+        ? /^\s*<memory_check>([\s\S]*?)<\/memory_check>([\s\S]*)$/i.exec(step1WithoutThink)
         : null
 
       if (memCheckMatch) {
@@ -1214,8 +1312,12 @@ export class ConversationService {
       )
 
       let finalResult = step1
+      const step1WithoutThink = step1.text.replace(
+        /^\s*<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\1>\s*/i,
+        ''
+      )
       const memCheckMatch = memEnabled
-        ? /^\s*<memory_check>([\s\S]*?)<\/memory_check>([\s\S]*)$/i.exec(step1.text)
+        ? /^\s*<memory_check>([\s\S]*?)<\/memory_check>([\s\S]*)$/i.exec(step1WithoutThink)
         : null
 
       if (memCheckMatch) {

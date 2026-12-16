@@ -179,15 +179,133 @@ export class LMStudioAdapter extends OpenAICompatibleAdapter {
 
 /* ------------------------ Custom OpenAI-compatible ------------------------ */
 
+const SPEACHES_DEFAULT_WHISPER_MODEL = 'Systran/faster-whisper-small'
+
+const SPEACHES_CURATED_WHISPER_MODELS: { id: string; description: string }[] = [
+  {
+    id: 'Systran/faster-whisper-small',
+    description: 'Recommended balanced local Whisper STT (~240 MB, fast CPU & high accuracy)'
+  },
+  {
+    id: 'Systran/faster-whisper-base',
+    description: 'Lightweight fast CPU Whisper STT (~145 MB)'
+  },
+  {
+    id: 'Systran/faster-whisper-tiny',
+    description: 'Ultra-fast minimal-RAM Whisper STT (~75 MB)'
+  },
+  {
+    id: 'Systran/faster-whisper-medium',
+    description: 'High-accuracy multilingual Whisper STT (~1.5 GB)'
+  },
+  {
+    id: 'deepdml/faster-whisper-large-v3-turbo-ct2',
+    description: 'Studio-grade Faster-Whisper Large v3 Turbo STT'
+  }
+]
+
 export class CustomOpenAIAdapter extends OpenAICompatibleAdapter {
   readonly kind = 'openai-compatible' as const
   readonly label = 'Custom endpoint'
   // Not every compatible server accepts stream_options; omit it for maximum compatibility.
   protected override streamUsage = false
 
+  private isSpeachesEndpoint(ctx: ProviderContext): boolean {
+    return /speaches|faster-whisper|:8000\b/i.test(`${ctx.config.name} ${ctx.config.baseUrl}`)
+  }
+
+  override async listModels(ctx: ProviderContext): Promise<ModelInfo[]> {
+    const installed = await super.listModels(ctx)
+    if (!this.isSpeachesEndpoint(ctx)) {
+      return installed
+    }
+
+    const installedIds = new Set(installed.map((m) => m.modelId))
+
+    // Fresh Speaches Docker containers return {"data": []} from /v1/models until a Whisper model is pulled.
+    // Kick off a non-blocking auto-download of faster-whisper-small and expose Speaches' Whisper registry models.
+    if (installed.length === 0) {
+      void ctx.http
+        .request({
+          url: joinUrl(
+            ctx.config.baseUrl,
+            `models/${encodeURIComponent(SPEACHES_DEFAULT_WHISPER_MODEL)}`
+          ),
+          method: 'POST',
+          headers: this.headers(ctx),
+          timeoutMs: 180_000,
+          label: `${this.label} (${ctx.config.name}) Whisper auto-install`
+        })
+        .catch(() => undefined)
+    }
+
+    const registryDiscovered: { id: string; description: string | null }[] = []
+    try {
+      const regRes = await ctx.http.request({
+        ...this.req(ctx),
+        timeoutMs: Math.min(ctx.config.timeoutMs, 8_000),
+        url: joinUrl(ctx.config.baseUrl, 'registry'),
+        headers: this.headers(ctx)
+      })
+      const regBody = await regRes.json<{ data?: unknown } | unknown[]>()
+      const rawItems = Array.isArray(regBody)
+        ? regBody
+        : Array.isArray((regBody as { data?: unknown })?.data)
+          ? ((regBody as { data: unknown[] }).data ?? [])
+          : []
+      for (const item of rawItems) {
+        if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
+          const id = (item as { id: string }).id
+          if (/whisper|parakeet|canary|asr|transcri/i.test(id)) {
+            registryDiscovered.push({ id, description: 'Speaches downloadable Whisper STT model' })
+          }
+        }
+      }
+    } catch {
+      // Older or custom Whisper builds without /v1/registry fall back to curated Faster-Whisper IDs
+    }
+
+    const merged = [...installed]
+    const seen = new Set(installedIds)
+    const catalog = [
+      ...SPEACHES_CURATED_WHISPER_MODELS,
+      ...registryDiscovered.slice(0, 25)
+    ]
+
+    for (const entry of catalog) {
+      if (seen.has(entry.id)) continue
+      seen.add(entry.id)
+      merged.push(
+        baseModel(ctx, entry.id, {
+          displayName: entry.id,
+          description: entry.description,
+          type: 'audio',
+          inputModalities: ['audio'],
+          outputModalities: ['text'],
+          capabilities: {
+            streaming: false,
+            tools: false,
+            vision: false,
+            embedding: false,
+            reasoning: false
+          },
+          details: {
+            typeSource: 'speaches whisper stt catalog',
+            state: installedIds.has(entry.id) ? 'installed' : 'auto-downloads on use'
+          }
+        })
+      )
+    }
+
+    return merged
+  }
+
   protected override mapModel(ctx: ProviderContext, m: Record<string, unknown>): ModelInfo {
     const model = super.mapModel(ctx, m)
     model.type = inferTypeFromId(model.modelId)
+    if (this.isSpeachesEndpoint(ctx) && model.type === 'chat') {
+      model.type = 'audio'
+    }
     return model
   }
 }

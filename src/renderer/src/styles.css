@@ -258,3 +258,78 @@ kbd,
 ::-webkit-scrollbar-thumb:hover {
   background: var(--border-strong);
 }
+
+/* ==========================================================================
+   FONT SIZE SCALING (Small / Normal / Big)
+   ========================================================================== */
+:root,
+html[data-font-size='normal'] {
+  --lokos-prose-size: 13.5px;
+  --lokos-code-size: 12px;
+  --lokos-input-size: 13px;
+}
+
+html[data-font-size='small'] {
+  --lokos-prose-size: 12.25px;
+  --lokos-code-size: 11px;
+  --lokos-input-size: 12px;
+}
+
+html[data-font-size='large'] {
+  --lokos-prose-size: 15.5px;
+  --lokos-code-size: 13.75px;
+  --lokos-input-size: 14.75px;
+}
+
+.lokos-prose {
+  font-size: var(--lokos-prose-size);
+}
+
+.lokos-code {
+  font-size: var(--lokos-code-size);
+}
+
+html[data-font-size='small'] main textarea,
+html[data-font-size='large'] main textarea {
+  font-size: var(--lokos-input-size) !important;
+}
+
+/* ==========================================================================
+   LIVE TTS READING HIGHLIGHT & EQUALIZER WAVEFORM ANIMATION
+   ========================================================================== */
+@keyframes lokos-eq-bounce {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.lokos-eq-bar {
+  display: inline-block;
+  width: 2.5px;
+  height: 11px;
+  border-radius: 9999px;
+  background-color: var(--accent);
+  transform-origin: bottom;
+  animation: lokos-eq-bounce 0.85s ease-in-out infinite;
+}
+
+.tts-reading-active {
+  background: linear-gradient(90deg, var(--accent-soft), rgba(100, 136, 245, 0.04));
+  box-shadow: inset 2.5px 0 0 0 var(--accent);
+  border-radius: 5px;
+  padding-left: 8px;
+  padding-right: 6px;
+  margin-left: -8px;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.tts-reading-done {
+  box-shadow: inset 2px 0 0 0 rgba(100, 136, 245, 0.32);
+  padding-left: 8px;
+  margin-left: -8px;
+  transition: box-shadow 180ms ease;
+}

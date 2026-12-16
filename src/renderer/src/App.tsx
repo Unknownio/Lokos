@@ -7,8 +7,8 @@ import { AgentsView } from './views/AgentsView'
 import { AnalyticsView } from './views/AnalyticsView'
 import { ChatView } from './views/ChatView'
 import { ComparisonView } from './views/ComparisonView'
+import { DocumentsView } from './views/DocumentsView'
 import { ModelsView } from './views/ModelsView'
-import { PhasePreviewView } from './views/PhasePreviewView'
 import { PromptsView } from './views/PromptsView'
 import { SettingsView } from './views/SettingsView'
 
@@ -86,7 +86,7 @@ export function App() {
       {section === 'prompts' && <PromptsView />}
       {(section === 'analytics' || section === 'dashboard') && <AnalyticsView />}
       {section === 'settings' && <SettingsView />}
-      {section === 'documents' && <PhasePreviewView section={section} />}
+      {section === 'documents' && <DocumentsView />}
     </AppShell>
   )
 }

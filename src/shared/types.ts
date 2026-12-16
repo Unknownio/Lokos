@@ -71,7 +71,7 @@ export interface ModelPricing {
   inputPerMTok: number | null
   /** USD per 1M output tokens. */
   outputPerMTok: number | null
-  source: 'provider-api'
+  source: 'provider-api' | 'catalog-estimate'
 }
 
 export interface ModelInfo {
@@ -149,6 +149,8 @@ export interface GenerationParams {
   temperature?: number
   topP?: number
   maxOutputTokens?: number
+  /** Internal hint telling adapters to disable reasoning/thinking on continuation after thinking timeout. */
+  suppressThinking?: boolean
 }
 
 export interface TokenUsage {
@@ -158,6 +160,7 @@ export interface TokenUsage {
 
 export type StreamEvent =
   | { type: 'delta'; text: string }
+  | { type: 'thinking'; text: string }
   | { type: 'usage'; usage: TokenUsage }
   | { type: 'done'; finishReason: string | null }
   | { type: 'error'; message: string }
@@ -423,6 +426,7 @@ export interface ConversationSummaryDTO {
   modelId: string | null
   systemPrompt: string
   params: GenerationParams
+  workspaceFolders?: string[]
   messageCount: number
   lastMessagePreview: string | null
   compactedSummary: string | null
@@ -445,14 +449,18 @@ export interface ConversationUpdatePatch {
   modelId?: string | null
   systemPrompt?: string
   params?: GenerationParams
+  workspaceFolders?: string[]
 }
 
 /* ---------- Settings ---------- */
 
 export type ThemePreference = 'dark' | 'light' | 'system'
+export type UiFontSize = 'small' | 'normal' | 'large'
 
 export interface AppSettings {
   theme: ThemePreference
+  /** UI & chat typography scale ('small' | 'normal' | 'large'). */
+  fontSize: UiFontSize
   /** When true the network policy rejects every request to a public address. */
   localOnlyMode: boolean
   /** Allow providers to target hosts on the local network (RFC1918, ULA). */
@@ -485,6 +493,12 @@ export interface AppSettings {
   ttsVoiceId: string
   /** Preferred Text-to-Speech playback speed multiplier (0.75 - 1.5). */
   ttsRate: number
+  /** Preferred Speech-to-Text (microphone voice input) engine: 'auto', 'webspeech', or a specific provider configId UUID. */
+  sttProviderId: string
+  /** Automatically read AI Chat replies out loud live sentence-by-sentence as text is being generated. */
+  chatAutoSpeak: boolean
+  /** Maximum seconds Lokos waits while an AI model is thinking before instructing it to conclude thinking and answer immediately (null = No Limit). */
+  thinkingTimeoutSec: number | null
 }
 
 export type UpdateCheckState =
@@ -616,19 +630,34 @@ export interface AgentTurnDTO {
   locality: ProviderLocality | null
   status: MessageStatus
   errorMessage: string | null
+  inputTokens?: number | null
+  outputTokens?: number | null
+  estimatedCostUsd?: number | null
   latencyMs: number | null
   createdAt: number
 }
+
+export type FileMapScopeType = 'conversation' | 'agent_run'
 
 export interface AgentRunSummaryDTO {
   id: string
   agentId: string
   title: string
+  workspaceFolders: string[]
+  screenWatchEnabled: boolean
+  screenSourceId: string | null
   compactedSummary: string | null
   compactedUpToSeq: number | null
   compactedAt: number | null
   createdAt: number
   updatedAt: number
+}
+
+export interface AgentRunUpdatePatch {
+  title?: string
+  workspaceFolders?: string[]
+  screenWatchEnabled?: boolean
+  screenSourceId?: string | null
 }
 
 export interface AgentRunDetailDTO extends AgentRunSummaryDTO {
@@ -732,7 +761,7 @@ export interface WorkspaceFolderSnapshotDTO {
 
 /* ---------- Human Neural & Provider Text-to-Speech Voices ---------- */
 
-export type TtsVoiceEngine = 'neural' | 'openai' | 'system'
+export type TtsVoiceEngine = 'kokoro' | 'neural' | 'openai' | 'system'
 
 export interface TtsVoiceDTO {
   /** Globally unique selector ID, e.g. 'neural:en-US-AvaMultilingualNeural' or 'openai:<configId>:nova' */
@@ -753,5 +782,104 @@ export interface TtsSynthesizeResultDTO {
   audioBase64: string
   mimeType: string
   voiceId: string
-  engine: 'neural' | 'openai'
+  engine: 'kokoro' | 'neural' | 'openai'
+}
+
+/* ---------- Analytics & Verified Provider Billing ---------- */
+
+export interface ProviderBillingSnapshotDTO {
+  configId: string
+  providerName: string
+  providerKind: ProviderKind
+  usageUsd: number
+  usageDailyUsd: number | null
+  usageMonthlyUsd: number | null
+  limitUsd: number | null
+  limitRemainingUsd: number | null
+  isFreeTier: boolean
+}
+
+export interface AnalyticsModelRowDTO {
+  modelId: string
+  providerName: string
+  locality: ProviderLocality
+  count: number
+  inputTokens: number
+  outputTokens: number
+  estimatedCostUsd: number
+  avgLatencyMs: number | null
+}
+
+export interface AnalyticsSourceBreakdownDTO {
+  chatCostUsd: number
+  chatCalls: number
+  agentsCostUsd: number
+  agentsCalls: number
+  arenaCostUsd: number
+  arenaCalls: number
+  backgroundCostUsd: number
+  backgroundCalls: number
+}
+
+export interface AnalyticsSummaryDTO {
+  totalRequests: number
+  failedRequests: number
+  localRequests: number
+  cloudRequests: number
+  totalInputTokens: number
+  totalOutputTokens: number
+  avgLatencyMs: number | null
+  /** Sum of all locally tracked turns & ledger calls across Chat, Agents, Arena & background tasks. */
+  localTrackedCostUsd: number
+  /** Verified provider-reported account spend (e.g. OpenRouter /key usage) where available. */
+  providerBilledUsd: number | null
+  /** Best total API spend figure combining verified OpenRouter billing + tracked non-OpenRouter cloud turns. */
+  effectiveTotalCostUsd: number
+  providerBilling: ProviderBillingSnapshotDTO[]
+  bySource: AnalyticsSourceBreakdownDTO
+  modelRows: AnalyticsModelRowDTO[]
+}
+
+
+/* ---------- Phase 5: Uploaded & Agent-Modified Documents Hub ---------- */
+
+export type DocumentOriginCategory = 'uploaded' | 'modified'
+export type DocumentSourceKind = 'library' | 'chat' | 'arena' | 'agent'
+
+export interface WorkspaceDocumentItemDTO {
+  /** Stable composite ID (e.g. 'lib:<uuid>', 'chat:<attId>', 'arena:<runId>:<idx>', 'agent:<hash>') */
+  id: string
+  category: DocumentOriginCategory
+  sourceKind: DocumentSourceKind
+  name: string
+  mimeType: string
+  kind: 'text' | 'image' | 'binary'
+  sizeBytes: number
+  /** Full disk path for agent-created/modified workspace files; null for DB-stored uploads */
+  filePath: string | null
+  /** Workspace root folder path when associated with an agent modification */
+  workspaceFolder: string | null
+  /** True when filePath exists on disk (or always true for DB-stored uploads) */
+  existsOnDisk: boolean
+  /** 'uploaded' for uploads; 'written' or 'patched' for agent-modified workspace files */
+  lastAction: 'uploaded' | 'written' | 'patched'
+  /** Number of recorded agent edits to this file path */
+  editCount: number
+  /** Linked conversationId, comparisonRunId, or agentRunId for 1-click jump */
+  linkedContainerId: string | null
+  /** Linked agentId when sourceKind === 'agent' */
+  linkedAgentId: string | null
+  /** Human-readable origin title (conversation title, agent session title, or 'Documents Library') */
+  originTitle: string
+  /** AI model or agent attribution when modified by an agent */
+  modifiedByLabel: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface WorkspaceDocumentDetailDTO extends WorkspaceDocumentItemDTO {
+  /** UTF-8 text content or base64 image data (loaded on demand) */
+  data: string | null
+  truncated: boolean
+  notes: string
 }

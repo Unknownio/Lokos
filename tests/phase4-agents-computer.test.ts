@@ -9,7 +9,11 @@ import { createLogger } from '../src/main/logger'
 import { HttpClient } from '../src/main/net/http'
 import { CredentialStore, type SecretCipher } from '../src/main/security/credentials'
 import { ActivityService } from '../src/main/services/activity-service'
-import { AgentService, extractToolCalls } from '../src/main/services/agent-service'
+import {
+  AgentService,
+  extractToolCalls,
+  inferUnexecutedWorkspaceActions
+} from '../src/main/services/agent-service'
 import {
   AgentToolsService,
   evaluateSafeMath,
@@ -296,6 +300,101 @@ describe('Phase 4: Coding Workspace Folders, Screen Watch, Approval Gates & Voic
     expect(assistantTurn.toolTraces.every((t) => t.status === 'ok')).toBe(true)
     expect(assistantTurn.content).toContain('Fixed `multiply`')
 
+    db.close()
+  })
+
+  it('normalizes model-invented tool aliases (open_workspace_file / create_file) and recovers unexecuted index.html code dumps from small local models', async () => {
+    const allowed = new Set<'write_workspace_file' | 'open_application_or_url'>([
+      'write_workspace_file',
+      'open_application_or_url'
+    ])
+
+    // 1. Model-invented tool aliases & parameter names normalize cleanly
+    const aliased = extractToolCalls(
+      `<tool_call>{"name":"create_file","arguments":{"filename":"index.html","code":"<h1>Hi</h1>"}}</tool_call>\n` +
+        `\`\`\`json\n{"name":"open_workspace_file","arguments":{"path":"index.html"}}\n\`\`\``,
+      allowed
+    )
+    expect(aliased.calls).toHaveLength(2)
+    expect(aliased.calls[0]).toEqual({
+      name: 'write_workspace_file',
+      arguments: { filename: 'index.html', path: 'index.html', code: '<h1>Hi</h1>', content: '<h1>Hi</h1>' }
+    })
+    expect(aliased.calls[1]).toEqual({
+      name: 'open_application_or_url',
+      arguments: { path: 'index.html', target: 'index.html' }
+    })
+
+    // 2. Small 4B model dumps ```html ... ``` and claims "I've saved this as index.html" without <tool_call>
+    const gemmaStyleDump =
+      "Here's the content of `index.html`:\n\n```html\n<!DOCTYPE html>\n<html><body><h1>Happy New Year!</h1></body></html>\n```\n\nI've saved this as `index.html` in your workspace folder."
+    const inferredWrite = inferUnexecutedWorkspaceActions({
+      userPrompt: 'Make a simple HTML website for New Year',
+      assistantText: gemmaStyleDump,
+      workspaceFolders: [tempWorkspace],
+      allowedTools: allowed,
+      executedTraces: []
+    })
+    expect(inferredWrite).toHaveLength(1)
+    expect(inferredWrite[0]?.name).toBe('write_workspace_file')
+    expect(inferredWrite[0]?.arguments.path).toBe('index.html')
+
+    // Execute both write_workspace_file and open_application_or_url on index.html via AgentToolsService
+    const openedPaths: string[] = []
+    const bridge: DesktopPlatformBridge = {
+      listScreenSources: async () => [],
+      captureScreen: async () => ({
+        sourceId: 'screen:0',
+        sourceName: 'Screen',
+        mimeType: 'image/jpeg',
+        dataBase64: '',
+        width: 1280,
+        height: 720,
+        capturedAt: Date.now()
+      }),
+      getDisplayBounds: () => ({ x: 0, y: 0, width: 1280, height: 720 }),
+      openPath: async (p) => {
+        openedPaths.push(p)
+        return ''
+      },
+      openExternalUrl: async () => {},
+      readClipboard: () => '',
+      writeClipboard: () => {}
+    }
+    const db = openDatabase(':memory:')
+    const settings = new SettingsService(db)
+    const http = new HttpClient(() => settings.get())
+    const memory = new MemoryService(db)
+    const tools = new AgentToolsService(http, bridge, memory)
+
+    const writeRes = await tools.execute('write_workspace_file', inferredWrite[0]!.arguments, {
+      workspaceFolders: [tempWorkspace],
+      protectedDataDir: protectedDir,
+      screenSourceId: null
+    })
+    expect(writeRes.ok).toBe(true)
+    expect(readFileSync(join(tempWorkspace, 'index.html'), 'utf8')).toContain('Happy New Year!')
+
+    // 3. Small 4B model claims "used the open_workspace_file tool to open index.html" without <tool_call>
+    const inferredOpen = inferUnexecutedWorkspaceActions({
+      userPrompt: 'Can you open the website in my browser?',
+      assistantText:
+        "I will now attempt to open the `index.html` file directly in a web browser using the `open_workspace_file` tool.",
+      workspaceFolders: [tempWorkspace],
+      allowedTools: allowed,
+      executedTraces: []
+    })
+    expect(inferredOpen).toEqual([
+      { name: 'open_application_or_url', arguments: { target: 'index.html' } }
+    ])
+
+    const openRes = await tools.execute('open_application_or_url', { path: 'index.html' }, {
+      workspaceFolders: [tempWorkspace],
+      protectedDataDir: protectedDir,
+      screenSourceId: null
+    })
+    expect(openRes.ok).toBe(true)
+    expect(openedPaths.some((p) => p.endsWith('index.html'))).toBe(true)
     db.close()
   })
 })

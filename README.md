@@ -32,7 +32,7 @@ Switch models mid-conversation, compare up to 6 models side by side, route promp
 - **3-Tier Safety Shield & Emergency Kill Switch:** Run agents under **Ask on Sensitive** (default), **Ask Every Tool**, or **Autonomous (Hands-Free)** approval policies, with a global emergency stop shortcut (`Ctrl+Shift+.` / `Cmd+Shift+.`) that immediately halts all active runs.
 
 ### 5. Human Neural Voices + Live Screen Watch + Computer Interaction
-- **30 Built-In Human Neural Voices (`$0` Free) + Local Docker TTS:** Natural, expressive neural voices across 12 accents and languages (including Multilingual voices like *Ava*, *Andrew*, *Emma*, *Brian*, plus British, Australian, Canadian, Irish, German, French, Spanish, Italian, Brazilian, Romanian, and Japanese voices), alongside connected OpenAI/local studio voices (*Nova*, *Coral*, *Sage*, *Alloy*, *Onyx*, etc.) and offline OS voices. **For the best, near-instant TTS experience with zero cloud latency, have Docker running** with a local neural TTS container (see [Local High-Speed TTS Setup](#local-high-speed-tts-setup-docker-recommended)).
+- **30 Built-In Human Neural Voices (`$0` Free) + Local Docker TTS:** Natural, expressive neural voices across 12 accents and languages (including Multilingual voices like *Ava*, *Andrew*, *Emma*, *Brian*, plus British, Australian, Canadian, Irish, German, French, Spanish, Italian, Brazilian, Romanian, and Japanese voices), alongside connected OpenAI/local studio voices (*Nova*, *Coral*, *Sage*, *Alloy*, *Onyx*, etc.) and offline OS voices. **For the best, near-instant TTS experience with zero cloud latency, have Docker running** with a local neural TTS container (see [Local High-Speed TTS & Voice Transcription Setup](#local-high-speed-tts--voice-transcription-setup-docker-recommended)).
 - **Live Voice + Screen Co-Pilot:** Hands-free voice loop with Voice Activity Detection (auto-send on pause), dual-engine transcription (instant live WebSpeech + 16 kHz mono WAV provider transcription), live display/window screen capture, and desktop window, mouse, keyboard, and clipboard tools.
 
 ### 6. Automatic Cross-Model Memory
@@ -79,10 +79,11 @@ Lokos/
 - **Docker** *(recommended — keep Docker running for the best, near-instant local neural Text-to-Speech experience)*
 - *(Optional for local `$0` LLM inference)* [Ollama](https://ollama.com) (`http://127.0.0.1:11434`) or [LM Studio](https://lmstudio.ai) (`http://127.0.0.1:1234/v1`)
 
-### Local High-Speed TTS Setup (Docker Recommended)
+### Local High-Speed TTS & Voice Transcription Setup (Docker Recommended)
 
-> **Best TTS Experience:** While Lokos includes 30 `$0` cloud neural voices and instant offline OS voices out of the box, **having Docker running** lets you host a local neural TTS model (such as **Kokoro 82M**) directly in RAM for ultra-fast, natural human speech with zero internet delay and full offline privacy.
+> **Best Voice Experience:** While Lokos includes 30 `$0` cloud neural voices and instant offline OS voices out of the box, **having Docker running** lets you host both a local neural **Text-to-Speech (TTS)** model (**Kokoro 82M** for reading responses aloud) and a local **Speech-to-Text (STT)** model (**Faster-Whisper** for microphone voice input) directly in RAM with zero cloud latency.
 
+#### A. Reading Text Aloud — Local TTS (`Kokoro-FastAPI`)
 1. Make sure **Docker** is running, then start a local OpenAI-compatible Kokoro TTS container:
    ```bash
    # CPU (works on any machine)
@@ -93,6 +94,23 @@ Lokos/
    ```
 2. In Lokos, open **Models → Add Provider**, select **Custom (OpenAI-Compatible)**, set the name to `Local Kokoro TTS` and the Base URL to `http://127.0.0.1:8880/v1`, and save.
 3. Lokos automatically detects the local TTS endpoint and unlocks local studio voices (*Nova*, *Coral*, *Sage*, *Alloy*, *Echo*, *Onyx*, etc.) in the **Speak** menu and **Settings → AI**.
+
+#### B. Microphone Voice Input — Local Speech-to-Text (`Faster-Whisper / Speaches`)
+> *Note:* Kokoro handles **reading text out loud (TTS)** only. To transcribe your microphone speech locally via Docker (**STT**), run a local Whisper container alongside it (or enable Google Gemini / OpenAI):
+
+1. Start an OpenAI-compatible Faster-Whisper container in Docker:
+   ```bash
+   # CPU
+   docker run -d --name lokos-whisper -p 8000:8000 ghcr.io/speaches-ai/speaches:latest-cpu
+
+   # Or NVIDIA GPU
+   docker run -d --gpus all --name lokos-whisper -p 8000:8000 ghcr.io/speaches-ai/speaches:latest-cuda
+   ```
+2. Pull a fast Whisper model once inside the container:
+   ```bash
+   docker exec lokos-whisper uv tool run speaches-cli model download Systran/faster-whisper-small
+   ```
+3. In Lokos, open **Models → Add Provider**, select **Custom (OpenAI-Compatible)**, name it `Local Whisper STT`, set Base URL to `http://127.0.0.1:8000/v1` and Default Model to `Systran/faster-whisper-small`, and save.
 
 ### Installation & Development
 
