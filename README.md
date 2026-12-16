@@ -74,7 +74,7 @@ Lokos/
 ## Getting Started
 
 ### Prerequisites
-- **Node.js** `22.5+` (uses built-in `node:sqlite`)
+- **Node.js** `22.13+`, `23.5+`, or `24+` (uses built-in `node:sqlite`; required by current Electron/Vite dependencies)
 - **npm** `10+`
 - **Docker** *(recommended — keep Docker running for the best, near-instant local neural Text-to-Speech experience)*
 - *(Optional for local `$0` LLM inference)* [Ollama](https://ollama.com) (`http://127.0.0.1:11434`) or [LM Studio](https://lmstudio.ai) (`http://127.0.0.1:1234/v1`)
@@ -115,12 +115,14 @@ Lokos/
 ### Installation & Development
 
 ```bash
-# Install dependencies
+# Install dependencies (Windows users can run Install.bat instead)
 npm install
 
 # Launch Lokos in hot-reload development mode
 npm run dev
 ```
+
+On Windows, run `Install.bat` once to install dependencies and ensure the Electron runtime is downloaded, then launch with `Start.bat`. `Start.bat` runs setup automatically if the Electron runtime is missing.
 
 ### Typechecking, Testing & Production Build
 
