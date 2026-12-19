@@ -12,6 +12,7 @@ import { ActivityService } from '../src/main/services/activity-service'
 import {
   AgentService,
   extractToolCalls,
+  isWorkspaceChangeRequest,
   inferUnexecutedWorkspaceActions
 } from '../src/main/services/agent-service'
 import {
@@ -47,6 +48,7 @@ describe('Phase 4: Coding Workspace Folders, Screen Watch, Approval Gates & Voic
   let tempWorkspace = ''
   let protectedDir = ''
   let chatStepCounter = 0
+  let thoughtOnlyFirst = false
   const openedTargets: string[] = []
   const receivedBodies: any[] = []
 
@@ -124,12 +126,16 @@ describe('Phase 4: Coding Workspace Folders, Screen Watch, Approval Gates & Voic
         chatStepCounter++
 
         res.writeHead(200, { 'content-type': 'text/event-stream' })
-        if (chatStepCounter === 1) {
+        if (thoughtOnlyFirst && chatStepCounter === 1) {
+          res.write(
+            `data: ${JSON.stringify({ choices: [{ delta: { content: '<think>The user wants a file edited. I should use the workspace tools correctly.</think>' }, finish_reason: 'stop' }] })}\n\n`
+          )
+        } else if (chatStepCounter - Number(thoughtOnlyFirst) === 1) {
           // Step 1: Read math.ts (safe read-only tool, no approval needed)
           const step1 =
             'Let me inspect math.ts first.\n<tool_call>{"name":"read_workspace_file","arguments":{"path":"math.ts"}}</tool_call>'
           res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: step1 }, finish_reason: 'stop' }] })}\n\n`)
-        } else if (chatStepCounter === 2) {
+        } else if (chatStepCounter - Number(thoughtOnlyFirst) === 2) {
           // Step 2: Patch math.ts AND open GitHub URL (both sensitive -> trigger approval gate!)
           const step2 =
             'Found the addition bug; patching it and opening the repository.\n' +
@@ -182,6 +188,12 @@ describe('Phase 4: Coding Workspace Folders, Screen Watch, Approval Gates & Voic
     )
     expect(parsed.cleanProse).toBe('Checking')
     expect(parsed.calls).toEqual([{ name: 'calculator', arguments: { expression: '6*7' } }])
+    expect(
+      isWorkspaceChangeRequest(
+        'Can you build me a website for New Year with a Christmas tree and some effects?'
+      )
+    ).toBe(true)
+    expect(isWorkspaceChangeRequest('Write a short poem about winter.')).toBe(false)
   })
 
   it('executes multi-step coding + screen watch + desktop URL action with live confirmation gates and voice transcription', async () => {
@@ -299,6 +311,45 @@ describe('Phase 4: Coding Workspace Folders, Screen Watch, Approval Gates & Voic
     expect(assistantTurn.toolTraces).toHaveLength(3)
     expect(assistantTurn.toolTraces.every((t) => t.status === 'ok')).toBe(true)
     expect(assistantTurn.content).toContain('Fixed `multiply`')
+
+    writeFileSync(
+      join(tempWorkspace, 'math.ts'),
+      'export function multiply(a: number, b: number): number {\n  return a + b // BUG\n}\n',
+      'utf8'
+    )
+    thoughtOnlyFirst = true
+    chatStepCounter = 0
+    receivedBodies.length = 0
+    approvalSummaries.length = 0
+    openedTargets.length = 0
+
+    const retryRun = agents.createRun(copilot.id)
+    const retried = await agents.executeRun(
+      {
+        runRequestId: 'req_agent_thought_only_retry',
+        agentId: copilot.id,
+        runId: retryRun.id,
+        prompt: 'Fix the multiplication bug in math.ts'
+      },
+      (ev) => {
+        if (ev.kind === 'approval-required' && ev.approval) {
+          approvalSummaries.push(ev.approval.summary)
+          setTimeout(() => {
+            agents.resolveApproval(ev.approval!.approvalId, 'approve-once')
+          }, 10)
+        }
+      }
+    )
+
+    expect(receivedBodies).toHaveLength(4)
+    expect(readFileSync(join(tempWorkspace, 'math.ts'), 'utf8')).toContain('return a * b')
+    expect(retried.turns[1]!.toolTraces.map((trace) => trace.toolId)).toEqual([
+      'read_workspace_file',
+      'write_workspace_file',
+      'open_application_or_url'
+    ])
+    expect(retried.turns[1]!.content).toContain('Fixed `multiply`')
+    thoughtOnlyFirst = false
 
     db.close()
   })

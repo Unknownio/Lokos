@@ -117,6 +117,9 @@ describe('Phase 2: Unified Model Registry, Prompt Library, Memory & Multi-Model 
     // Migration v2 seeds 5 starter templates across programming, research, writing, analysis
     const initial = prompts.list()
     expect(initial.length).toBeGreaterThanOrEqual(5)
+    expect(() => prompts.delete(initial.find((prompt) => prompt.isBuiltin)!.id)).toThrow(
+      'Built-in prompt templates cannot be deleted.'
+    )
     expect(extractPromptVariables('Review {{file}} in {{language}} for {{file}}.')).toEqual([
       'file',
       'language'
@@ -141,6 +144,20 @@ describe('Phase 2: Unified Model Registry, Prompt Library, Memory & Multi-Model 
       prompts: [{ title: 'Imported', description: '', category: 'custom', content: 'Hello {{name}}' }]
     })
     expect(imported.imported).toBe(1)
+    expect(
+      prompts2.importCollection({
+        format: 'lokos-prompts-v1',
+        exportedAt: Date.now(),
+        prompts: [
+          {
+            title: ' imported ',
+            description: 'Different description',
+            category: 'custom',
+            content: 'Hello {{name}}'
+          }
+        ]
+      })
+    ).toEqual({ imported: 0, skipped: 1 })
     db2.close()
 
     // Memory CRUD & toggle

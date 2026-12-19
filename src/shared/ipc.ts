@@ -97,7 +97,7 @@ export interface IpcInvokeMap {
   'prompts:update': { req: { id: string; input: PromptTemplateInput }; res: PromptTemplateDTO }
   'prompts:delete': { req: { id: string }; res: void }
   'prompts:export': { req: void; res: PromptCollectionExport }
-  'prompts:import': { req: PromptCollectionExport; res: { imported: number } }
+  'prompts:import': { req: PromptCollectionExport; res: { imported: number; skipped: number } }
 
   /* User-Controlled Universal Cross-Model Memory (separate from conversations) */
   'memory:list': { req: void; res: MemoryItemDTO[] }

@@ -91,7 +91,10 @@ export class PromptService {
   }
 
   delete(id: string): void {
-    this.get(id)
+    const prompt = this.get(id)
+    if (prompt.isBuiltin) {
+      throw new ProviderError('bad_request', 'Built-in prompt templates cannot be deleted.')
+    }
     this.db.prepare('DELETE FROM prompts WHERE id = ?').run(id)
   }
 
@@ -109,13 +112,23 @@ export class PromptService {
     }
   }
 
-  importCollection(collection: PromptCollectionExport): { imported: number } {
+  importCollection(collection: PromptCollectionExport): { imported: number; skipped: number } {
     if (collection.format !== 'lokos-prompts-v1' || !Array.isArray(collection.prompts)) {
       throw new ProviderError('bad_request', 'Invalid prompt collection file format.')
     }
     let imported = 0
+    let skipped = 0
     tx(this.db, () => {
       const now = Date.now()
+      const existing = this.db
+        .prepare('SELECT title, category, content FROM prompts')
+        .all() as { title: string; category: PromptCategory; content: string }[]
+      const seen = new Set(
+        existing.map(
+          (item) =>
+            `${item.category}\u0000${item.title.trim().toLowerCase()}\u0000${item.content.trim()}`
+        )
+      )
       const stmt = this.db.prepare(
         `INSERT INTO prompts (id, title, description, category, content, is_builtin, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, 0, ?, ?)`
@@ -123,11 +136,21 @@ export class PromptService {
       for (const item of collection.prompts) {
         const title = item.title?.trim()
         const content = item.content?.trim()
-        if (!title || !content) continue
-        stmt.run(randomUUID(), title, (item.description ?? '').trim(), item.category ?? 'custom', content, now, now)
+        if (!title || !content) {
+          skipped++
+          continue
+        }
+        const category = item.category ?? 'custom'
+        const key = `${category}\u0000${title.toLowerCase()}\u0000${content}`
+        if (seen.has(key)) {
+          skipped++
+          continue
+        }
+        seen.add(key)
+        stmt.run(randomUUID(), title, (item.description ?? '').trim(), category, content, now, now)
         imported++
       }
     })
-    return { imported }
+    return { imported, skipped }
   }
 }

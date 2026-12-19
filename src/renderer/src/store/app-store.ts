@@ -854,10 +854,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   async importPrompts(col) {
-    const { imported } = await ipcInvoke('prompts:import', col)
+    const { imported, skipped } = await ipcInvoke('prompts:import', col)
     const prompts = await ipcInvoke('prompts:list')
     set({ prompts })
-    get().pushToast('ok', `Imported ${imported} prompt template(s)`)
+    get().pushToast(
+      'ok',
+      `Imported ${imported} prompt template(s)${
+        skipped > 0 ? `; skipped ${skipped} duplicate or empty item(s)` : ''
+      }`
+    )
     return imported
   },
 

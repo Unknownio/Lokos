@@ -6,18 +6,33 @@ import type {
 } from '@shared/types'
 import clsx from 'clsx'
 import {
+  AlertTriangle,
   BookOpen,
   Download,
   Globe,
   MessageSquarePlus,
   Plus,
+  Search,
   Save,
   Trash2,
   Upload
 } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { Badge, Button, Card, Input, Switch } from '../components/ui'
+import { Modal } from '../components/Overlays'
 import { useAppStore } from '../store/app-store'
+
+const EMPTY_DRAFT: PromptTemplateInput = {
+  title: '',
+  description: '',
+  category: 'custom',
+  content: ''
+}
+
+const NEW_PROMPT_DRAFT: PromptTemplateInput = {
+  ...EMPTY_DRAFT,
+  content: 'You are a helpful specialist in {{domain}}.'
+}
 
 const CATEGORIES: { id: 'all' | PromptCategory; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -59,8 +74,12 @@ export function PromptsView() {
   const pushToast = useAppStore((s) => s.pushToast)
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | PromptCategory>('all')
+  const [searchQuery, setSearchQuery] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(prompts[0]?.id ?? null)
   const [creating, setCreating] = useState(false)
+  const [pendingTransition, setPendingTransition] = useState<(() => void) | null>(null)
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
+  const [savingGlobal, setSavingGlobal] = useState(false)
 
   const selected = useMemo(
     () => (creating ? null : prompts.find((p) => p.id === selectedId) ?? prompts[0] ?? null),
@@ -81,6 +100,17 @@ export function PromptsView() {
   const [varValues, setVarValues] = useState<Record<string, string>>({})
   const [globalText, setGlobalText] = useState(settings.globalSystemPrompt)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const originalDraft = creating
+    ? NEW_PROMPT_DRAFT
+    : selected
+      ? {
+          title: selected.title,
+          description: selected.description,
+          category: selected.category,
+          content: selected.content
+        }
+      : EMPTY_DRAFT
+  const hasUnsavedChanges = JSON.stringify(draft) !== JSON.stringify(originalDraft)
 
   const selectTemplate = (tpl: PromptTemplateDTO) => {
     setCreating(false)
@@ -97,22 +127,34 @@ export function PromptsView() {
   const beginCreate = () => {
     setCreating(true)
     setSelectedId(null)
-    setDraft({
-      title: '',
-      description: '',
-      category: 'custom',
-      content: 'You are a helpful specialist in {{domain}}.'
-    })
+    setDraft(NEW_PROMPT_DRAFT)
     setVarValues({})
   }
 
+  const requestTransition = (transition: () => void) => {
+    if (hasUnsavedChanges) {
+      setPendingTransition(() => transition)
+      return
+    }
+    transition()
+  }
+
   const filtered = useMemo(
-    () =>
-      prompts.filter((p) => (categoryFilter === 'all' ? true : p.category === categoryFilter)),
-    [prompts, categoryFilter]
+    () => {
+      const query = searchQuery.trim().toLocaleLowerCase()
+      return prompts.filter((p) => {
+        if (categoryFilter !== 'all' && p.category !== categoryFilter) return false
+        if (!query) return true
+        return [p.title, p.description, p.content].some((value) =>
+          value.toLocaleLowerCase().includes(query)
+        )
+      })
+    },
+    [prompts, categoryFilter, searchQuery]
   )
 
   const liveVars = useMemo(() => detectVariables(draft.content), [draft.content])
+  const missingVars = liveVars.filter((name) => !varValues[name]?.trim())
 
   const handleSave = async () => {
     try {
@@ -120,8 +162,20 @@ export function PromptsView() {
         const created = await createPrompt(draft)
         setCreating(false)
         setSelectedId(created.id)
+        setDraft({
+          title: created.title,
+          description: created.description,
+          category: created.category,
+          content: created.content
+        })
       } else {
-        await updatePrompt(selected.id, draft)
+        const updated = await updatePrompt(selected.id, draft)
+        setDraft({
+          title: updated.title,
+          description: updated.description,
+          category: updated.category,
+          content: updated.content
+        })
       }
     } catch (e) {
       pushToast('error', (e as Error).message)
@@ -129,12 +183,42 @@ export function PromptsView() {
   }
 
   const handleStartChatWithPrompt = async () => {
+    if (missingVars.length > 0) return
     const resolved = interpolatePrompt(draft.content, varValues)
-    await startConversation({
-      title: draft.title.trim() || 'Prompt Chat',
-      systemPrompt: resolved
-    })
-    setSection('chat')
+    try {
+      await startConversation({
+        title: draft.title.trim() || 'Prompt Chat',
+        systemPrompt: resolved
+      })
+      setSection('chat')
+    } catch (e) {
+      pushToast('error', (e as Error).message)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (!selected || selected.isBuiltin) return
+    try {
+      await deletePrompt(selected.id)
+      setConfirmDeleteOpen(false)
+      const next = prompts.find((prompt) => prompt.id !== selected.id)
+      if (next) selectTemplate(next)
+      else beginCreate()
+    } catch (e) {
+      pushToast('error', (e as Error).message)
+    }
+  }
+
+  const handleSaveGlobalInstructions = async () => {
+    setSavingGlobal(true)
+    try {
+      await updateSettings({ globalSystemPrompt: globalText })
+      pushToast('ok', 'Saved global system instructions')
+    } catch (e) {
+      pushToast('error', (e as Error).message)
+    } finally {
+      setSavingGlobal(false)
+    }
   }
 
   const handleExport = async () => {
@@ -169,10 +253,23 @@ export function PromptsView() {
               Reusable templates &amp; {'{{variables}}'}
             </p>
           </div>
-          <Button size="sm" variant="primary" onClick={beginCreate}>
+          <Button size="sm" variant="primary" onClick={() => requestTransition(beginCreate)}>
             <Plus className="h-3.5 w-3.5" />
             New
           </Button>
+        </div>
+
+        <div className="border-b border-[var(--border-subtle)] p-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--fg-muted)]" />
+            <Input
+              aria-label="Search prompt templates"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search prompts…"
+              className="h-8 pl-8 text-xs"
+            />
+          </div>
         </div>
 
         {/* Category pills */}
@@ -201,7 +298,7 @@ export function PromptsView() {
               <button
                 key={p.id}
                 type="button"
-                onClick={() => selectTemplate(p)}
+                onClick={() => requestTransition(() => selectTemplate(p))}
                 className={clsx(
                   'flex w-full flex-col gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer',
                   active
@@ -231,6 +328,13 @@ export function PromptsView() {
               </button>
             )
           })}
+          {filtered.length === 0 && (
+            <p className="px-3 py-6 text-center text-xs text-[var(--fg-muted)]">
+              {prompts.length === 0
+                ? 'No prompt templates yet. Create one to get started.'
+                : 'No prompts match your search and category.'}
+            </p>
+          )}
         </div>
 
         {/* Import / Export bar */}
@@ -275,11 +379,11 @@ export function PromptsView() {
                 {selected?.isBuiltin && <Badge tone="neutral">Starter Template</Badge>}
               </div>
               <div className="flex items-center gap-2">
-                {!creating && selected && (
+                {!creating && selected && !selected.isBuiltin && (
                   <Button
                     size="sm"
                     variant="danger"
-                    onClick={() => void deletePrompt(selected.id)}
+                    onClick={() => setConfirmDeleteOpen(true)}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Delete
@@ -358,7 +462,7 @@ export function PromptsView() {
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={!draft.content.trim()}
+                  disabled={!draft.content.trim() || missingVars.length > 0}
                   onClick={() => void handleStartChatWithPrompt()}
                 >
                   <MessageSquarePlus className="h-3.5 w-3.5" />
@@ -383,6 +487,11 @@ export function PromptsView() {
                   ))}
                 </div>
               )}
+              {missingVars.length > 0 && (
+                <p className="text-[11px] text-[var(--fg-muted)]" role="status">
+                  Fill in {missingVars.map((name) => `{{${name}}}`).join(', ')} to start this chat.
+                </p>
+              )}
             </div>
           </Card>
 
@@ -402,7 +511,9 @@ export function PromptsView() {
                 checked={settings.globalSystemPromptEnabled}
                 label="Enable global instructions"
                 onChange={(globalSystemPromptEnabled) =>
-                  void updateSettings({ globalSystemPromptEnabled })
+                  void updateSettings({ globalSystemPromptEnabled }).catch((e: Error) =>
+                    pushToast('error', e.message)
+                  )
                 }
               />
             </div>
@@ -419,18 +530,69 @@ export function PromptsView() {
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => {
-                  void updateSettings({ globalSystemPrompt: globalText })
-                  pushToast('ok', 'Saved global system instructions')
-                }}
+                disabled={savingGlobal}
+                onClick={() => void handleSaveGlobalInstructions()}
               >
                 <Save className="h-3.5 w-3.5" />
-                Save Global Instructions
+                {savingGlobal ? 'Saving…' : 'Save Global Instructions'}
               </Button>
             </div>
           </Card>
         </div>
       </div>
+
+      <Modal
+        open={pendingTransition !== null}
+        onClose={() => setPendingTransition(null)}
+        title="Discard unsaved changes?"
+        subtitle="Your edits to this prompt have not been saved."
+        width="md"
+        footer={
+          <>
+            <Button size="sm" variant="secondary" onClick={() => setPendingTransition(null)}>
+              Keep editing
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() => {
+                const transition = pendingTransition
+                setPendingTransition(null)
+                transition?.()
+              }}
+            >
+              Discard and continue
+            </Button>
+          </>
+        }
+      >
+        <p className="text-xs text-[var(--fg-secondary)]">
+          Save your changes before switching templates if you want to keep them.
+        </p>
+      </Modal>
+
+      <Modal
+        open={confirmDeleteOpen}
+        onClose={() => setConfirmDeleteOpen(false)}
+        title="Delete prompt template?"
+        subtitle={selected?.title}
+        width="md"
+        footer={
+          <>
+            <Button size="sm" variant="secondary" onClick={() => setConfirmDeleteOpen(false)}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="danger" onClick={() => void handleDelete()}>
+              Delete template
+            </Button>
+          </>
+        }
+      >
+        <div className="flex items-start gap-2 text-xs text-[var(--fg-secondary)]">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--danger)]" />
+          <p>This cannot be undone. Built-in starter templates are protected from deletion.</p>
+        </div>
+      </Modal>
     </div>
   )
 }

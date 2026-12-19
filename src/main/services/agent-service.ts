@@ -227,6 +227,15 @@ export interface ParsedToolInvocation {
   arguments: Record<string, unknown>
 }
 
+export function isWorkspaceChangeRequest(prompt: string): boolean {
+  if (/\b(?:edit|fix|modify|refactor|patch|debug|improve|implement)\b/i.test(prompt)) {
+    return true
+  }
+  return /\b(?:build|change|update|rewrite|create|generate|add|remove|delete|write)\b[\s\S]{0,100}\b(?:file|code|function|class|bug|project|workspace|website|web\s?page|site|html|app)\b/i.test(
+    prompt
+  )
+}
+
 const TOOL_SPECS: Record<AgentToolId, string> = {
   list_workspace_files: 'list_workspace_files(args: { path?: string, maxEntries?: number }) — list directory tree in attached workspace folder(s).',
   search_workspace_code: 'search_workspace_code(args: { query: string, path?: string, isRegex?: boolean }) — search code/text across workspace files.',
@@ -2117,6 +2126,8 @@ export class AgentService {
       const maxSteps = Math.min(25, Math.max(1, agent.maxSteps))
       let nudgedForMissingTool = false
       let pendingFallbackCalls: ParsedToolInvocation[] = []
+      let thoughtOnlyNudges = 0
+      const workspaceChangeRequest = isWorkspaceChangeRequest(input.prompt)
 
       for (let step = 1; step <= maxSteps; step++) {
         if (execState.cancelled) throw new ProviderError('cancelled', 'Agent stopped.')
@@ -2202,6 +2213,10 @@ export class AgentService {
         const extracted = extractToolCalls(stepRawText, allowedTools)
         const cleanProse = extracted.cleanProse
         let calls = extracted.calls
+        const visibleText = stepRawText
+          .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?(?:<\/\1>|$)/gi, '')
+          .trim()
+        const thoughtOnly = visibleText.length === 0 && /<(think|thought)\b/i.test(stepRawText)
 
         // Self-healing guard for small local models (e.g. gemma-3-4b) that paste code or claim
         // they saved/opened a file in prose without emitting a <tool_call> tag
@@ -2257,6 +2272,45 @@ export class AgentService {
               calls = fallbackToRun
             }
           }
+        }
+
+        const hasWorkspaceTools =
+          allowedTools.has('read_workspace_file') || allowedTools.has('write_workspace_file')
+        if (
+          calls.length === 0 &&
+          thoughtOnly &&
+          workspaceChangeRequest &&
+          effectiveFolders.length > 0 &&
+          hasWorkspaceTools
+        ) {
+          if (thoughtOnlyNudges < 2 && step < maxSteps) {
+            thoughtOnlyNudges++
+            conversationMessages.push({
+              role: 'assistant',
+              content: [{ type: 'text', text: stepRawText }]
+            })
+            conversationMessages.push({
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text: '[System Tool Verification: Your last response contained only reasoning and did not invoke a workspace tool. Do not stop at reasoning. Begin the requested file change now: read the target file with read_workspace_file, or locate it with list_workspace_files/search_workspace_code, then make the requested change with write_workspace_file. Emit each action as a valid <tool_call>{"name":"TOOL_NAME","arguments":{...}}</tool_call> block and wait for its result. Do not claim a change until the tool succeeds.]'
+                }
+              ]
+            })
+            onStream({
+              runRequestId: input.runRequestId,
+              runId: run.id,
+              turnId: assistantTurnId,
+              kind: 'step-reset-delta',
+              text: ''
+            })
+            continue
+          }
+
+          finalAssistantText =
+            'I could not start the file change because the model did not invoke a workspace tool. Confirm the project folder is attached and the read/write tools are enabled, or retry with another model.'
+          break
         }
 
         // No tool calls -> final answer reached!
