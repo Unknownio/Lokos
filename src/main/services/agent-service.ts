@@ -243,6 +243,7 @@ const TOOL_SPECS: Record<AgentToolId, string> = {
   calculator: 'calculator(args: { expression: string }) — evaluate exact math expression (supports +, -, *, /, ^, sqrt, sin, cos, log, ln, round, min, max, pi).',
   analyze_structured_data: 'analyze_structured_data(args: { path?: string, data?: string, format?: "csv" | "json" }) — compute row counts, schema, and numeric statistics.',
   http_fetch: 'http_fetch(args: { url: string }) — fetch public HTTP/HTTPS endpoint.',
+  web_search: 'web_search(args: { query: string }) — search DuckDuckGo for current public web results; the query leaves this device.',
   memory_recall: 'memory_recall(args: { query?: string, category?: "general" | "preference" | "project" | "fact" | "instruction" }) — search and pull saved cross-model memories, user preferences, and project facts.',
   memory_save: 'memory_save(args: { key: string, content: string, category?: "general" | "preference" | "project" | "fact" | "instruction", tags?: string[], pinned?: boolean }) — save or update an important user fact, preference, or project convention to persistent shared memory so every model can pull it.'
 }

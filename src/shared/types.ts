@@ -469,6 +469,9 @@ export interface AppSettings {
   defaultConfigId: string | null
   /** Global preferred model ID on defaultConfigId. */
   defaultModelId: string | null
+  /** Optional dedicated model for turning web search results into a research brief. */
+  webResearchConfigId: string | null
+  webResearchModelId: string | null
   /** Optional global system instructions prepended across conversations when enabled. */
   globalSystemPrompt: string
   globalSystemPromptEnabled: boolean
@@ -554,6 +557,7 @@ export type AgentToolId =
   | 'calculator'
   | 'analyze_structured_data'
   | 'http_fetch'
+  | 'web_search'
   | 'memory_recall'
   | 'memory_save'
 

@@ -8,6 +8,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   allowLanEndpoints: true,
   defaultConfigId: null,
   defaultModelId: null,
+  webResearchConfigId: null,
+  webResearchModelId: null,
   globalSystemPrompt: '',
   globalSystemPromptEnabled: false,
   memoryEnabled: true,
@@ -60,6 +62,8 @@ function isCompatibleValue(key: keyof AppSettings, val: unknown): boolean {
       return typeof val === 'number' && Number.isFinite(val) && val >= 0.5 && val <= 2.0
     case 'defaultConfigId':
     case 'defaultModelId':
+    case 'webResearchConfigId':
+    case 'webResearchModelId':
       return val === null || typeof val === 'string'
     case 'routerMaxRetries':
     case 'routerRetryDelayMs':

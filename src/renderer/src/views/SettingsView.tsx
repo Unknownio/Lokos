@@ -72,7 +72,7 @@ const CATEGORIES: {
     id: 'ai',
     label: 'AI',
     icon: Cpu,
-    keywords: 'temperature top p max output tokens global system prompt router fallback memory compact voice speech tts stt kokoro speaches whisper transcribe human neural thinking reasoning wait limit timeout'
+    keywords: 'temperature top p max output tokens global system prompt router fallback memory compact voice speech tts stt kokoro speaches whisper transcribe human neural thinking wait limit timeout web search research nemotron'
   },
   {
     id: 'providers',
@@ -270,6 +270,32 @@ export function SettingsView() {
             (settings.defaultConfigId === m.configId && settings.defaultModelId === m.modelId))
       ),
     [registryModels, settings.defaultConfigId, settings.defaultModelId]
+  )
+  const researchModels = useMemo(
+    () =>
+      registryModels.filter(
+        (m) =>
+          m.providerEnabled &&
+          !m.hidden &&
+          m.type !== 'embedding' &&
+          m.type !== 'image' &&
+          m.type !== 'audio' &&
+          m.type !== 'other'
+      ),
+    [registryModels]
+  )
+  const recommendedResearchModels = useMemo(
+    () =>
+      researchModels.filter(
+        (model) =>
+          model.locality === 'local' &&
+          /nemotron/i.test(`${model.modelId} ${model.displayName}`)
+      ),
+    [researchModels]
+  )
+  const otherResearchModels = useMemo(
+    () => researchModels.filter((model) => !recommendedResearchModels.includes(model)),
+    [researchModels, recommendedResearchModels]
   )
 
   const saveAiParams = async () => {
@@ -621,6 +647,64 @@ export function SettingsView() {
                   Default generation parameters, global instructions and Intelligent Router ceilings.
                 </p>
               </header>
+
+              <SettingRow
+                title="Web Research Model"
+                description="Lokos searches the web and passes results to this model for a sourced brief; your chat model then writes the answer. Automatic prefers an enabled local Nemotron model, then another available Nemotron, and otherwise uses your chat model. Local-only Mode blocks web searches."
+              >
+                <Select
+                  aria-label="Web research model"
+                  value={
+                    settings.webResearchConfigId && settings.webResearchModelId
+                      ? `${settings.webResearchConfigId}::${settings.webResearchModelId}`
+                      : 'auto'
+                  }
+                  onChange={(e) => {
+                    const value = e.target.value
+                    if (value === 'auto') {
+                      void updateSettings({
+                        webResearchConfigId: null,
+                        webResearchModelId: null
+                      })
+                      return
+                    }
+                    const separator = value.indexOf('::')
+                    void updateSettings({
+                      webResearchConfigId: value.slice(0, separator),
+                      webResearchModelId: value.slice(separator + 2)
+                    })
+                  }}
+                  className="w-72 text-[12px]"
+                >
+                  <option value="auto">
+                    {recommendedResearchModels.length > 0
+                      ? 'Automatic — prefer local Nemotron'
+                      : 'Automatic — use Nemotron if available'}
+                  </option>
+                  {recommendedResearchModels.length > 0 && (
+                    <optgroup label="Local Nemotron — Recommended for web research">
+                      {recommendedResearchModels.map((model) => (
+                        <option
+                          key={`${model.configId}::${model.modelId}`}
+                          value={`${model.configId}::${model.modelId}`}
+                        >
+                          {model.modelId} ({model.providerName}) — Local, recommended
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Other research models">
+                    {otherResearchModels.map((model) => (
+                      <option
+                        key={`${model.configId}::${model.modelId}`}
+                        value={`${model.configId}::${model.modelId}`}
+                      >
+                        {model.modelId} ({model.providerName})
+                      </option>
+                    ))}
+                  </optgroup>
+                </Select>
+              </SettingRow>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>

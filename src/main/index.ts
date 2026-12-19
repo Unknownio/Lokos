@@ -183,7 +183,8 @@ app
     prompts,
     memory,
     settings,
-    router
+    router,
+    http
   )
   const comparison = new ComparisonService(db, providers, registry, conversations, memory, settings)
   const analytics = new AnalyticsService(db, providers, registry, credentials, settings, http)

@@ -150,6 +150,7 @@ export interface IpcInvokeMap {
       content: string
       attachments: MessageAttachmentInput[]
       params?: GenerationParams
+      forceWebSearch?: boolean
     }
     res: ConversationDetailDTO
   }
