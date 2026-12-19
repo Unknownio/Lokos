@@ -289,6 +289,7 @@ describe('ProviderService & all 7 ProviderAdapters end-to-end', () => {
     const geminiModels = await svc.refreshModels(gemini.id)
     expect(geminiModels).toHaveLength(1)
     expect(geminiModels[0]?.modelId).toBe('gemini-3.8-flash')
+    expect(svc.get(gemini.id).defaultModel).toBe('gemini-3.8-flash')
     expect(geminiModels[0]?.contextWindow).toBe(1048576)
     const geminiChat = await svc.chatTest('req-gem-1', gemini.id, 'gemini-3.8-flash', 'hi', undefined, {}, () => undefined)
     expect(geminiChat.text).toBe('Gemini stream')
@@ -328,6 +329,7 @@ describe('ProviderService & all 7 ProviderAdapters end-to-end', () => {
     expect(orModels[0]?.capabilities.vision).toBe(true)
     expect(orModels[0]?.capabilities.tools).toBe(true)
     expect(orModels[0]?.pricing).toEqual({ inputPerMTok: 3, outputPerMTok: 15, source: 'provider-api' })
+    expect(svc.get(openrouter.id).defaultModel).toBe('anthropic/claude-sonnet-4')
 
     // 5. Ollama (local detection, model metadata, streaming & pull)
     const ollama = svc.create({
@@ -346,6 +348,7 @@ describe('ProviderService & all 7 ProviderAdapters end-to-end', () => {
     const olModels = await svc.refreshModels(ollama.id)
     expect(olModels[0]?.contextWindow).toBe(32768)
     expect(olModels[0]?.capabilities.tools).toBe(true)
+    expect(svc.get(ollama.id).defaultModel).toBe('qwen2.5:7b')
     const olChat = await svc.chatTest('req-ol-1', ollama.id, 'qwen2.5:7b', 'hi', undefined, {}, () => undefined)
     expect(olChat.text).toBe('Local Ollama')
     const pullSteps: number[] = []
@@ -368,6 +371,7 @@ describe('ProviderService & all 7 ProviderAdapters end-to-end', () => {
     const lmsModels = await svc.refreshModels(lmstudio.id)
     expect(lmsModels[0]?.capabilities.tools).toBe(true)
     expect(lmsModels[0]?.details.state).toBe('loaded')
+    expect(svc.get(lmstudio.id).defaultModel).toBe('llama-3.2-3b-instruct')
     const lmsChat = await svc.chatTest('req-lms-1', lmstudio.id, 'llama-3.2-3b-instruct', 'hi', undefined, {}, () => undefined)
     expect(lmsChat.text).toBe('Hello world!')
 
@@ -384,6 +388,7 @@ describe('ProviderService & all 7 ProviderAdapters end-to-end', () => {
     expect((await svc.test(custom.id)).ok).toBe(true)
     const customModels = await svc.refreshModels(custom.id)
     expect(customModels[0]?.contextWindow).toBe(16384)
+    expect(svc.get(custom.id).defaultModel).toBe('mistral-nemo-instruct')
 
     db.close()
   })

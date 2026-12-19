@@ -17,6 +17,7 @@ import {
   FileCode2,
   FolderOpen,
   FolderPlus,
+  Globe,
   HardDrive,
   Loader2,
   Mic,
@@ -141,6 +142,7 @@ export function ChatView() {
   const pushToast = useAppStore((s) => s.pushToast)
 
   const [composerText, setComposerText] = useState('')
+  const [forceWebSearch, setForceWebSearch] = useState(false)
   const [draftSystemPrompt, setDraftSystemPrompt] = useState('')
   const [selectedPromptId, setSelectedPromptId] = useState<string>('')
   const [promptMenuOpen, setPromptMenuOpen] = useState(false)
@@ -403,7 +405,8 @@ export function ChatView() {
       configId: chatTarget.configId,
       modelId: chatTarget.modelId.trim(),
       content: text,
-      attachments: atts
+      attachments: atts,
+      forceWebSearch
     })
   }
 
@@ -741,6 +744,29 @@ export function ChatView() {
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              disabled={settings.localOnlyMode}
+              onClick={() => setForceWebSearch((enabled) => !enabled)}
+              aria-pressed={forceWebSearch}
+              title={
+                settings.localOnlyMode
+                  ? 'Web search is blocked while Local-only Mode is enabled'
+                  : forceWebSearch
+                    ? 'Web search is on for every message until you turn it off'
+                    : 'Force a web search for every message until you turn it off'
+              }
+              className={clsx(
+                'inline-flex h-7 items-center gap-1.5 rounded-[6px] border px-2 text-[11.5px] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45',
+                forceWebSearch
+                  ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-transparent text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-secondary)]'
+              )}
+            >
+              <Globe className="h-3.25 w-3.25" />
+              <span>Search online</span>
+            </button>
 
             {/* Live Read-Aloud While Generating Toggle */}
             <button

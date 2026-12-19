@@ -28,6 +28,7 @@ Switch models mid-conversation, compare up to 6 models side by side, route promp
 
 ### 4. Autonomous Coding & Desktop Co-Pilot Agents
 - **Workspace Folder Agents:** Attach one or more local project folders to inspect, search, edit files, and run terminal commands.
+- **Current Web Research for Local Models:** Prompts asking for the latest/current information automatically search DuckDuckGo. Turn on **Search online** in the chat composer to force a fresh web search for every message until switched off. Choose a dedicated **Web Research Model** in Settings → AI; automatic mode prefers an enabled local Nemotron model, then another Nemotron if available. Lokos uses its sourced brief to ground the selected chat model's answer. Agents can use the optional **Search the Web** tool. Search terms are sent to DuckDuckGo, and Local-only Mode blocks public searches.
 - **`$0` Workspace File Mapper & User-Prompted Cloud Escalation:** Agents index file purposes into a local SQLite cache (`mtime` + size aware) using `$0` free/local models first, and if a local/free model gets stuck or hits step limits, Lokos prompts you before escalating that turn to a cloud model.
 - **3-Tier Safety Shield & Emergency Kill Switch:** Run agents under **Ask on Sensitive** (default), **Ask Every Tool**, or **Autonomous (Hands-Free)** approval policies, with a global emergency stop shortcut (`Ctrl+Shift+.` / `Cmd+Shift+.`) that immediately halts all active runs.
 
@@ -74,8 +75,9 @@ Lokos/
 ## Getting Started
 
 ### Prerequisites
-- **Node.js** `22.13+`, `23.5+`, or `24+` (uses built-in `node:sqlite`; required by current Electron/Vite dependencies)
-- **npm** `10+`
+- **Windows:** Run `Install.bat`; it installs Node.js LTS and npm with Windows Package Manager (`winget`) when a supported version is not already available, then installs the project dependencies.
+- **macOS/Linux or manual setup:** **Node.js** `22.13+`, `23.5+`, or `24+` (uses built-in `node:sqlite`; required by current Electron/Vite dependencies)
+- **npm** `10+` (included with Node.js; installed automatically by `Install.bat` on Windows)
 - **Docker** *(recommended — keep Docker running for the best, near-instant local neural Text-to-Speech experience)*
 - *(Optional for local `$0` LLM inference)* [Ollama](https://ollama.com) (`http://127.0.0.1:11434`) or [LM Studio](https://lmstudio.ai) (`http://127.0.0.1:1234/v1`)
 
@@ -122,7 +124,7 @@ npm install
 npm run dev
 ```
 
-On Windows, run `Install.bat` once to install dependencies and ensure the Electron runtime is downloaded, then launch with `Start.bat`. `Start.bat` runs setup automatically if the Electron runtime is missing.
+On Windows, run `Install.bat` once to install Node.js if needed, project dependencies, and the Electron runtime, then launch with `Start.bat`. Automatic Node.js installation requires Windows Package Manager (`winget`, included with App Installer) and an internet connection; Windows may ask for permission to install it. `Start.bat` runs setup automatically if the Electron runtime is missing.
 
 ### Typechecking, Testing & Production Build
 

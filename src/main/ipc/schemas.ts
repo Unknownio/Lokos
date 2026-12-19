@@ -25,6 +25,7 @@ const agentToolId = z.enum([
   'calculator',
   'analyze_structured_data',
   'http_fetch',
+  'web_search',
   'memory_recall',
   'memory_save'
 ])
@@ -157,6 +158,8 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
       allowLanEndpoints: z.boolean().optional(),
       defaultConfigId: uuid.nullable().optional(),
       defaultModelId: z.string().max(300).nullable().optional(),
+      webResearchConfigId: uuid.nullable().optional(),
+      webResearchModelId: z.string().max(300).nullable().optional(),
       globalSystemPrompt: z.string().max(50_000).optional(),
       globalSystemPromptEnabled: z.boolean().optional(),
       memoryEnabled: z.boolean().optional(),
@@ -305,7 +308,8 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
       modelId,
       content: z.string().max(200_000),
       attachments: z.array(attachmentInput).max(16),
-      params: generationParams.optional()
+      params: generationParams.optional(),
+      forceWebSearch: z.boolean().optional()
     })
     .strict(),
   'chat:editAndSend': z

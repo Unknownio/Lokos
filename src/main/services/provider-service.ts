@@ -438,6 +438,15 @@ export class ProviderService {
             .prepare('UPDATE provider_configs SET default_model = ?, updated_at = ? WHERE id = ?')
             .run(preferredWhisper.modelId, Date.now(), id)
         }
+
+        if (!r.default_model) {
+          const firstChatModel = models.find((m) => m.type === 'chat')
+          if (firstChatModel) {
+            this.db
+              .prepare('UPDATE provider_configs SET default_model = ?, updated_at = ? WHERE id = ?')
+              .run(firstChatModel.modelId, Date.now(), id)
+          }
+        }
       })
       this.activity.record('models.refresh', id, true, `${r.name}: ${models.length} model(s) discovered`)
       return models

@@ -32,6 +32,7 @@ import type {
 import type { HttpClient } from '../net/http'
 import { redact } from '../security/redact'
 import type { MemoryService } from './memory-service'
+import { searchWeb } from './web-search'
 
 const execFileAsync = promisify(execFile)
 
@@ -171,6 +172,13 @@ export const AGENT_TOOL_CATALOG: AgentToolDescriptor[] = [
     category: 'utility',
     sensitive: true,
     description: 'Fetch public web/API endpoints (enforces SSRF protection & Local-only Mode).'
+  },
+  {
+    id: 'web_search',
+    label: 'Search the Web',
+    category: 'utility',
+    sensitive: true,
+    description: 'Search DuckDuckGo for current public web results. Search terms leave this device; Local-only Mode blocks the request.'
   },
   {
     id: 'memory_recall',
@@ -726,6 +734,8 @@ export class AgentToolsService {
         return `Clipboard ${String(args.action ?? 'read')}`
       case 'http_fetch':
         return `Fetch URL ${String(args.url ?? '')}`
+      case 'web_search':
+        return `Search the public web for "${String(args.query ?? '')}"`
       case 'memory_save':
         return `Save memory "${String(args.key ?? '')}"`
       default:
@@ -770,6 +780,11 @@ export class AgentToolsService {
           return this.analyzeStructuredData(args, ctx)
         case 'http_fetch':
           return await this.httpFetchTool(args, ctx)
+        case 'web_search': {
+          const query = typeof args.query === 'string' ? args.query : ''
+          if (!query.trim()) return { ok: false, output: 'Missing non-empty "query" parameter.' }
+          return { ok: true, output: await searchWeb(this.http, query, ctx.signal) }
+        }
         case 'memory_recall':
           return this.memoryRecallTool(args, ctx)
         case 'memory_save':

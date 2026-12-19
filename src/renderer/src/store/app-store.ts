@@ -265,6 +265,7 @@ interface AppState {
     content: string
     attachments: MessageAttachmentInput[]
     params?: GenerationParams
+    forceWebSearch?: boolean
   }) => Promise<void>
   editChatMessage: (input: {
     conversationId: string
@@ -373,6 +374,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     allowLanEndpoints: true,
     defaultConfigId: null,
     defaultModelId: null,
+    webResearchConfigId: null,
+    webResearchModelId: null,
     globalSystemPrompt: '',
     globalSystemPromptEnabled: false,
     memoryEnabled: true,
