@@ -1,7 +1,14 @@
-import type { ModelInfo } from '@shared/types'
+import type { ChatContentPart, ChatMessage, ModelInfo } from '@shared/types'
 import { OpenAICompatibleAdapter, inferTypeFromId } from './openai-compatible'
 import { ProviderError } from './errors'
-import { baseModel, joinUrl, num, type ConnectionProbe, type ProviderContext } from './types'
+import {
+  baseModel,
+  joinUrl,
+  num,
+  type ChatRequest,
+  type ConnectionProbe,
+  type ProviderContext
+} from './types'
 
 /* ------------------------------ OpenAI ------------------------------ */
 
@@ -129,6 +136,13 @@ export class LMStudioAdapter extends OpenAICompatibleAdapter {
   readonly kind = 'lmstudio' as const
   readonly label = 'LM Studio'
 
+  protected override buildChatBody(ctx: ProviderContext, req: ChatRequest): Record<string, unknown> {
+    return super.buildChatBody(ctx, {
+      ...req,
+      messages: normalizeLMStudioMessages(req.messages)
+    })
+  }
+
   /** LM Studio's native REST API lives at <root>/api/v0, next to the OpenAI-compatible /v1. */
   private nativeRoot(baseUrl: string): string {
     return baseUrl.replace(/\/v1\/?$/, '')
@@ -175,6 +189,36 @@ export class LMStudioAdapter extends OpenAICompatibleAdapter {
       }
     })
   }
+}
+
+export function normalizeLMStudioMessages(messages: ChatMessage[]): ChatMessage[] {
+  const appendContent = (
+    current: ChatContentPart[],
+    next: ChatContentPart[]
+  ): ChatContentPart[] => [
+    ...current,
+    ...(current.length > 0 && next.length > 0 ? [{ type: 'text' as const, text: '\n\n' }] : []),
+    ...next
+  ]
+  const systemMessages = messages.filter((message) => message.role === 'system')
+  const conversationMessages = messages.filter((message) => message.role !== 'system')
+  const normalized: ChatMessage[] = []
+
+  for (const message of conversationMessages) {
+    const previous = normalized[normalized.length - 1]
+    if (previous?.role === message.role) {
+      previous.content = appendContent(previous.content, message.content)
+    } else {
+      normalized.push({ role: message.role, content: [...message.content] })
+    }
+  }
+
+  if (systemMessages.length === 0) return normalized
+  const systemContent = systemMessages.reduce<ChatContentPart[]>(
+    (content, message) => appendContent(content, message.content),
+    []
+  )
+  return [{ role: 'system', content: systemContent }, ...normalized]
 }
 
 /* ------------------------ Custom OpenAI-compatible ------------------------ */

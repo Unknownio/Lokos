@@ -4,7 +4,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { openDatabase } from '../src/main/db/database'
 import { createLogger } from '../src/main/logger'
 import { HttpClient } from '../src/main/net/http'
+import { normalizeLMStudioMessages } from '../src/main/providers/openai-family'
 import { CredentialStore, type SecretCipher } from '../src/main/security/credentials'
+import type { ChatMessage } from '../src/shared/types'
 import { ActivityService } from '../src/main/services/activity-service'
 import { ProviderService } from '../src/main/services/provider-service'
 import { SettingsService } from '../src/main/services/settings-service'
@@ -15,6 +17,48 @@ const testCipher: SecretCipher = {
   encrypt: (plain) => Buffer.from(plain, 'utf8'),
   decrypt: (buf) => buf.toString('utf8')
 }
+
+describe('LM Studio message normalization', () => {
+  it('merges adjacent same-role turns while preserving system instructions', () => {
+    const messages: ChatMessage[] = [
+      { role: 'system', content: [{ type: 'text', text: 'System instructions' }] },
+      { role: 'system', content: [{ type: 'text', text: 'Additional instructions' }] },
+      { role: 'user', content: [{ type: 'text', text: 'First question' }] },
+      { role: 'user', content: [{ type: 'text', text: 'Retry question' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'First answer' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Continuation' }] },
+      { role: 'user', content: [{ type: 'text', text: 'Next question' }] }
+    ]
+
+    const normalized = normalizeLMStudioMessages(messages)
+
+    expect(normalized.map((message) => message.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'user'
+    ])
+    expect(
+      normalized.map((message) =>
+        message.content.map((part) => (part.type === 'text' ? part.text : '')).join('')
+      )
+    ).toEqual([
+      'System instructions\n\nAdditional instructions',
+      'First question\n\nRetry question',
+      'First answer\n\nContinuation',
+      'Next question'
+    ])
+    expect(messages.map((message) => message.role)).toEqual([
+      'system',
+      'system',
+      'user',
+      'user',
+      'assistant',
+      'assistant',
+      'user'
+    ])
+  })
+})
 
 describe('ProviderService & all 7 ProviderAdapters end-to-end', () => {
   let baseOrigin = ''

@@ -1,11 +1,28 @@
 import { describe, expect, it } from 'vitest'
+import type { HttpClient, HttpResponse } from '../src/main/net/http'
 import {
   buildDuckDuckGoSearchUrl,
+  buildWebSearchQueries,
   currentInfoSearchQuery,
-  parseDuckDuckGoResults
+  parseDuckDuckGoResults,
+  searchWeb
 } from '../src/main/services/web-search'
 import { selectAutomaticWebResearchModel } from '../src/main/services/web-research-model'
 import { IPC_SCHEMAS } from '../src/main/ipc/schemas'
+
+function mockResponse(body: string, contentType = 'text/html'): HttpResponse {
+  const bytes = new TextEncoder().encode(body)
+  return {
+    status: 200,
+    headers: new Headers({ 'content-type': contentType }),
+    addressClass: 'public',
+    text: async () => body,
+    json: async <T,>() => JSON.parse(body) as T,
+    async *chunks() {
+      yield bytes
+    }
+  }
+}
 
 describe('web search', () => {
   it('detects explicit requests for current information without searching ordinary prompts', () => {
@@ -36,9 +53,7 @@ describe('web search', () => {
       "What's the fastest car in 2026?",
       new Date(2026, 11, 19)
     )
-    expect(currentYearQuestion.searchParams.get('q')).toBe(
-      "What's the fastest car in 2026? 2026"
-    )
+    expect(currentYearQuestion.searchParams.get('q')).toBe("What's the fastest car in 2026?")
     expect(currentYearQuestion.searchParams.get('df')).toBe('y')
 
     const forcedSearch = buildDuckDuckGoSearchUrl(
@@ -57,6 +72,71 @@ describe('web search', () => {
       'Search online for the Node.js 20 release date'
     )
     expect(historicalUrl.searchParams.has('df')).toBe(false)
+  })
+
+  it('creates focused query variants without dropping the original meaning', () => {
+    expect(buildWebSearchQueries("What's the fastest car in 2026?", new Date(2026, 11, 19))).toEqual([
+      "What's the fastest car in 2026",
+      'fastest car 2026',
+      'fastest car 2026 official'
+    ])
+    expect(
+      buildWebSearchQueries(
+        'Search online for recent news about Ollama',
+        new Date(2026, 11, 19)
+      )
+    ).toEqual([
+      'recent news about Ollama 2026',
+      'recent news Ollama 2026',
+      'recent news Ollama official 2026'
+    ])
+    expect(buildWebSearchQueries('Search online')).toEqual(['Search online'])
+  })
+
+  it('merges multi-query results and adds fetched source text and publication dates', async () => {
+    const calls: string[] = []
+    const http: Pick<HttpClient, 'request'> = {
+      async request(request) {
+        calls.push(request.url)
+        if (request.url.includes('html.duckduckgo.com')) {
+          const query = new URL(request.url).searchParams.get('q') ?? ''
+          const key = query.endsWith(' official')
+            ? 'official'
+            : query.startsWith('fastest car')
+              ? 'keywords'
+              : 'natural'
+          return mockResponse(`
+            <div class="result">
+              <a class="result__a" href="https://example.com/${key}">Source ${key}</a>
+              <a class="result__snippet">Search engine summary.</a>
+            </div>
+          `)
+        }
+        return mockResponse(`
+          <html>
+            <head>
+              <title>Primary source</title>
+              <meta property="article:published_time" content="2026-12-19">
+              <script>Ignore this unrelated page script.</script>
+            </head>
+            <body>
+              <nav>Ignore navigation.</nav>
+              <article><p>The independently verified result is 300 km/h.</p></article>
+            </body>
+          </html>
+        `)
+      }
+    }
+
+    const context = await searchWeb(http, "What's the fastest car in 2026?")
+
+    expect(calls.filter((url) => url.includes('html.duckduckgo.com'))).toHaveLength(3)
+    expect(calls.filter((url) => url.startsWith('https://example.com/'))).toHaveLength(3)
+    expect(context).toContain('The independently verified result is 300 km/h.')
+    expect(context).toContain('Published/updated: 2026-12-19')
+    expect(context).not.toContain('Ignore this unrelated page script.')
+    expect(context).not.toContain('Ignore navigation.')
+    expect(context).toContain('URL: https://example.com/official')
   })
 
   it('accepts a configured web research model in settings updates', () => {
