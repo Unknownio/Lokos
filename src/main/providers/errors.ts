@@ -42,7 +42,7 @@ const HINTS: Partial<Record<ProviderErrorCode, string>> = {
   server: 'The provider reported an internal error. Try again later.'
 }
 
-/** Pulls the most useful human message out of a provider error body. */
+/** Pulls the most useful human message out of a provider error body (including Express/HTML error pages). */
 export function extractErrorMessage(body: string): string | null {
   try {
     const j = JSON.parse(body) as Record<string, unknown>
@@ -55,13 +55,28 @@ export function extractErrorMessage(body: string): string | null {
     // not JSON
   }
   const trimmed = body.trim()
-  return trimmed ? trimmed.slice(0, 300) : null
+  if (!trimmed) return null
+  if (/^<!doctype\s+html\b|^<html\b/i.test(trimmed)) {
+    const preMatch = /<pre[^>]*>([\s\S]*?)<\/pre>/i.exec(trimmed)
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(trimmed)
+    const extracted = (preMatch?.[1] ?? titleMatch?.[1] ?? trimmed)
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    return extracted ? extracted.slice(0, 300) : null
+  }
+  return trimmed.slice(0, 300)
 }
 
 export function httpError(status: number, body: string, providerLabel: string): ProviderError {
   const code = codeForStatus(status)
   const detail = extractErrorMessage(body)
-  const hint = HINTS[code]
+  const isLmStudio500 = status >= 500 && /^LM Studio\b/i.test(providerLabel)
+  const hint = isLmStudio500
+    ? 'LM Studio hit an internal error — ensure Just-In-Time (JIT) Model Loading & Auto-Evict are enabled in LM Studio → Developer, the model is loaded, and enough GPU/RAM memory is available.'
+    : HINTS[code]
   const msg = `${providerLabel} returned HTTP ${status}${detail ? `: ${detail}` : ''}${hint ? ` — ${hint}` : ''}`
   return new ProviderError(code, msg, status)
 }

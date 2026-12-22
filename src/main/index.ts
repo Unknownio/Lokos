@@ -13,6 +13,7 @@ import {
 } from 'electron'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { openDatabase, schemaVersion } from './db/database'
@@ -45,8 +46,26 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 // Allow an isolated profile for testing (e.g. smoke tests) without touching real user data.
 if (process.env.LOKOS_USER_DATA) app.setPath('userData', process.env.LOKOS_USER_DATA)
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit()
+// Prevent Windows Chromium GPUCache / DiskCache "Access is denied (0x5)" errors during dev restarts
+// while keeping `userData` (lokos.db, encrypted credentials, logs) in its standard %APPDATA%\lokos folder.
+if (isDev && !process.env.LOKOS_USER_DATA) {
+  const devPortTag = (() => {
+    try {
+      return new URL(process.env.ELECTRON_RENDERER_URL!).port || 'dev'
+    } catch {
+      return 'dev'
+    }
+  })()
+  app.setPath('sessionData', join(tmpdir(), `lokos-chromium-cache-${devPortTag}`))
+  app.commandLine.appendSwitch('disable-gpu-shader-disk-cache')
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  console.warn(
+    '[Lokos] Another Lokos instance is already running — focusing the existing window and exiting.'
+  )
+  app.exit(0)
 }
 
 const electronCipher: SecretCipher = {
@@ -156,9 +175,10 @@ function runSmokeScreenshot(win: BrowserWindow, file: string): void {
   })
 }
 
-app
-  .whenReady()
-  .then(async () => {
+if (gotSingleInstanceLock) {
+  app
+    .whenReady()
+    .then(async () => {
     const userData = app.getPath('userData')
     mkdirSync(userData, { recursive: true })
     initLogger(join(userData, 'logs'))
@@ -616,6 +636,7 @@ app
     }
     app.exit(1)
   })
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()

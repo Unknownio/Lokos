@@ -272,7 +272,17 @@ export class ComparisonService {
         now
       )
 
-    const tasks = input.targets.map(async (target, idx) => {
+    const localServerLocks = new Map<string, Promise<void>>()
+    const distinctModelsPerConfig = new Map<string, Set<string>>()
+    for (const t of input.targets) {
+      const set = distinctModelsPerConfig.get(t.configId) ?? new Set<string>()
+      set.add(t.modelId)
+      distinctModelsPerConfig.set(t.configId, set)
+    }
+
+    // Prepare metadata & DB rows in user-selected order so panel positions stay stable,
+    // then run already-loaded LM Studio / Ollama models first when serializing a single-GPU local server.
+    const preparedTargets = input.targets.map((target, idx) => {
       const resultId = randomUUID()
       const targetRequestId = `${input.runRequestId}_t${idx}`
       let providerName = 'Unknown Provider'
@@ -306,8 +316,40 @@ export class ComparisonService {
           now + idx
         )
 
-      let accumulated = ''
-      try {
+      const regModel = this.registry.getModel(target.configId, target.modelId)
+      const isAlreadyLoaded = regModel?.details?.state === 'loaded'
+      const needsLocalVramQueue =
+        (providerKind === 'lmstudio' || providerKind === 'ollama') &&
+        (distinctModelsPerConfig.get(target.configId)?.size ?? 0) > 1
+
+      return {
+        target,
+        idx,
+        resultId,
+        targetRequestId,
+        providerKind,
+        locality,
+        isAlreadyLoaded,
+        needsLocalVramQueue
+      }
+    })
+
+    const executionOrder = [...preparedTargets].sort((a, b) => {
+      if (a.target.configId === b.target.configId && a.needsLocalVramQueue && b.needsLocalVramQueue) {
+        if (a.isAlreadyLoaded !== b.isAlreadyLoaded) return a.isAlreadyLoaded ? -1 : 1
+      }
+      return a.idx - b.idx
+    })
+
+    const tasks = executionOrder.map(async (item) => {
+      const { target, resultId, targetRequestId, locality, needsLocalVramQueue } = item
+
+      const executeOne = async () => {
+        if (this.cancelledQueuedTargets.has(targetRequestId)) {
+          this.cancelledQueuedTargets.delete(targetRequestId)
+          throw new ProviderError('cancelled', 'Request cancelled.')
+        }
+
         const messages = this.buildMessagesForTarget(
           input.prompt,
           input.systemPrompt,
@@ -316,7 +358,7 @@ export class ComparisonService {
           target.modelId
         )
 
-        const res = await this.providers.streamMessages(
+        return this.providers.streamMessages(
           targetRequestId,
           target.configId,
           target.modelId,
@@ -338,6 +380,30 @@ export class ComparisonService {
           },
           'comparison.turn'
         )
+      }
+
+      let accumulated = ''
+      try {
+        let res: Awaited<ReturnType<typeof executeOne>>
+        if (needsLocalVramQueue) {
+          const prev = localServerLocks.get(target.configId) ?? Promise.resolve()
+          let releaseLock!: () => void
+          const nextLock = new Promise<void>((resolve) => {
+            releaseLock = resolve
+          })
+          localServerLocks.set(
+            target.configId,
+            prev.then(() => nextLock)
+          )
+          await prev
+          try {
+            res = await executeOne()
+          } finally {
+            releaseLock()
+          }
+        } else {
+          res = await executeOne()
+        }
 
         const regModel = this.registry.getModel(target.configId, target.modelId)
         const estCost =
@@ -408,10 +474,16 @@ export class ComparisonService {
 
     // Isolated execution: wait for every target to settle independently
     await Promise.allSettled(tasks)
+    for (const item of preparedTargets) {
+      this.cancelledQueuedTargets.delete(item.targetRequestId)
+    }
     return this.getRun(runId)
   }
 
+  private readonly cancelledQueuedTargets = new Set<string>()
+
   cancelTarget(targetRequestId: string): void {
+    this.cancelledQueuedTargets.add(targetRequestId)
     this.providers.cancel(targetRequestId)
   }
 }
