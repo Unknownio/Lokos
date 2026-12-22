@@ -6,6 +6,8 @@ Lokos brings **local inference runtimes** (Ollama, LM Studio, custom OpenAI-comp
 
 Switch models mid-conversation, compare up to 6 models side by side, route prompts automatically by task & cost, collaborate with voice-enabled coding and desktop agents that watch your screen, and share automatic background memory across every model — while keeping all conversations, memories, and encrypted API keys stored locally on your machine.
 
+![App screenshot](media/readme.png)
+
 ---
 
 ## Highlights
