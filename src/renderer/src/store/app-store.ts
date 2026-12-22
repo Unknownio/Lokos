@@ -104,6 +104,7 @@ export interface LiveComparisonPanel {
   locality: 'local' | 'cloud'
   modelId: string
   text: string
+  stageLabel: string | null
   status: 'streaming' | 'complete' | 'cancelled' | 'error'
   completedResult: ComparisonResultDTO | null
   errorMessage: string | null
@@ -342,6 +343,7 @@ interface AppState {
     configId: string
     modelId: string
     event: StreamEvent
+    stageLabel?: string | null
     completedResult?: ComparisonResultDTO
   }) => void
   runComparison: (input: {
@@ -1556,13 +1558,21 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!panel) return st
 
       let nextPanel: LiveComparisonPanel = { ...panel, resultId: payload.resultId }
-      if (payload.event.type === 'delta') {
-        nextPanel = { ...nextPanel, text: nextPanel.text + payload.event.text }
+      if (payload.stageLabel !== undefined) {
+        nextPanel = { ...nextPanel, stageLabel: payload.stageLabel }
+      }
+      if (payload.event.type === 'delta' && payload.event.text) {
+        nextPanel = {
+          ...nextPanel,
+          text: nextPanel.text + payload.event.text,
+          stageLabel: null
+        }
       }
       if (payload.completedResult) {
         nextPanel = {
           ...nextPanel,
           text: payload.completedResult.content,
+          stageLabel: null,
           status: payload.completedResult.status,
           completedResult: payload.completedResult,
           errorMessage: payload.completedResult.errorMessage
@@ -1570,6 +1580,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       } else if (payload.event.type === 'error') {
         nextPanel = {
           ...nextPanel,
+          stageLabel: null,
           status: 'error',
           errorMessage: payload.event.message
         }
@@ -1591,17 +1602,36 @@ export const useAppStore = create<AppState>((set, get) => ({
     const runRequestId = `cmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
     const providers = get().providers
     const panels: Record<string, LiveComparisonPanel> = {}
+    const localCountByConfig = new Map<string, number>()
+    for (const t of input.targets) {
+      const p = providers.find((x) => x.id === t.configId)
+      if ((p?.locality ?? 'local') === 'local') {
+        localCountByConfig.set(t.configId, (localCountByConfig.get(t.configId) ?? 0) + 1)
+      }
+    }
+    const seenRankByConfig = new Map<string, number>()
     input.targets.forEach((t, idx) => {
       const targetRequestId = `${runRequestId}_t${idx}`
       const p = providers.find((x) => x.id === t.configId)
+      const locality = p?.locality ?? 'local'
+      let initialStage: string | null = null
+      if (locality === 'local' && (localCountByConfig.get(t.configId) ?? 0) > 1) {
+        const rank = (seenRankByConfig.get(t.configId) ?? 0) + 1
+        seenRankByConfig.set(t.configId, rank)
+        initialStage =
+          rank === 1
+            ? `Preparing ${t.modelId}…`
+            : `Waiting for previous model to finish (#${rank} in queue)…`
+      }
       panels[targetRequestId] = {
         targetRequestId,
         resultId: null,
         configId: t.configId,
         providerName: p?.name ?? 'Provider',
-        locality: p?.locality ?? 'local',
+        locality,
         modelId: t.modelId,
         text: '',
+        stageLabel: initialStage,
         status: 'streaming',
         completedResult: null,
         errorMessage: null

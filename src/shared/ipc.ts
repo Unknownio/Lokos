@@ -359,6 +359,7 @@ export interface IpcEventMap {
     configId: string
     modelId: string
     event: StreamEvent
+    stageLabel?: string | null
     completedResult?: ComparisonResultDTO
   }
   'ollama:pullProgress': { requestId: string; progress: OllamaPullProgress }

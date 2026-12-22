@@ -25,6 +25,8 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 Desktop.ini
+.vscode/
+.idea/
 
 # Local personal roadmap / to-do notes
 TODO.md

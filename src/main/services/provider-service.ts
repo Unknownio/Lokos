@@ -827,8 +827,38 @@ export class ProviderService {
     }
   }
 
+  /**
+   * Unloads any other active LLM/VLM models on the local runtime (`LM Studio` / `Ollama`)
+   * and ensures `targetModel` is loaded exclusively in VRAM before running inference.
+   */
+  async prepareExclusiveModel(
+    requestId: string,
+    id: string,
+    targetModel: string,
+    onPhase?: (phase: 'unloading' | 'loading', detail: string) => void
+  ): Promise<void> {
+    const r = this.row(id)
+    if (r.enabled !== 1) {
+      throw new ProviderError('config', `“${r.name}” is disabled. Enable it to send requests.`)
+    }
+    const adapter = getAdapter(r.kind)
+    if (!adapter.prepareExclusiveModel) return
+
+    const prepReqId = `${requestId}_prep`
+    const controller = new AbortController()
+    this.active.set(prepReqId, controller)
+    ;(controller as AbortController & { configId?: string }).configId = id
+    try {
+      const ctx = this.context(id, controller.signal)
+      await adapter.prepareExclusiveModel(ctx, targetModel, onPhase)
+    } finally {
+      this.active.delete(prepReqId)
+    }
+  }
+
   cancel(requestId: string): void {
     this.active.get(requestId)?.abort()
+    this.active.get(`${requestId}_prep`)?.abort()
   }
 
   private cancelForConfig(id: string): void {

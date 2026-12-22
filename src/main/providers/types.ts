@@ -58,6 +58,15 @@ export interface ProviderAdapter {
   listModels(ctx: ProviderContext): Promise<ModelInfo[]>
   streamChat(ctx: ProviderContext, req: ChatRequest): AsyncGenerator<StreamEvent>
   pullModel?(ctx: ProviderContext, model: string, onProgress: (p: OllamaPullProgress) => void): Promise<void>
+  /**
+   * Unloads any other currently-loaded LLM/VLM models from VRAM and explicitly loads `targetModel`
+   * before starting inference (used by Model Arena so 2–6 local models swap cleanly one-by-one).
+   */
+  prepareExclusiveModel?(
+    ctx: ProviderContext,
+    targetModel: string,
+    onPhase?: (phase: 'unloading' | 'loading', detail: string) => void
+  ): Promise<void>
 }
 
 export function requireKey(ctx: ProviderContext, label: string): string {

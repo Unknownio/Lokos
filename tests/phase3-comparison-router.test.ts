@@ -27,6 +27,9 @@ describe('Phase 3: Multi-Model Comparison & Intelligent AI Model Router', () => 
   let origin = ''
   let cloudChatHitCount = 0
   let brokenOllamaHits = 0
+  let activeVramLoadedModels = new Set<string>(['google/gemma-3-4b'])
+  let activeInferenceCount = 0
+  const vramLifecycleLog: string[] = []
 
   beforeAll(async () => {
     server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -117,6 +120,101 @@ describe('Phase 3: Multi-Model Comparison & Intelligent AI Model Router', () => 
           'data: {"choices":[{"delta":{"content":"Cloud Gemini Flash reply"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":6}}\n\n'
         )
         res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+
+      // 4. Single-GPU LM Studio Server (MAX 1 model in VRAM at a time — returns HTTP 500 if >1 model loaded or concurrent inference!)
+      if (url === '/single-gpu-lms/api/v0/models') {
+        const catalog = [
+          'qwen/qwen4-35b-a3b',
+          'google/gemma-3-4b',
+          'nvidia/nemotron-3-nano-4b',
+          'qwen/qwen3-vl-4b'
+        ]
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            data: catalog.map((id) => ({
+              id,
+              type: 'llm',
+              state: activeVramLoadedModels.has(id) ? 'loaded' : 'not-loaded',
+              max_context_length: 32768
+            }))
+          })
+        )
+        return
+      }
+      if (url === '/single-gpu-lms/api/v1/models') {
+        const catalog = [
+          'qwen/qwen4-35b-a3b',
+          'google/gemma-3-4b',
+          'nvidia/nemotron-3-nano-4b',
+          'qwen/qwen3-vl-4b'
+        ]
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            models: catalog.map((key) => ({
+              type: 'llm',
+              key,
+              loaded_instances: activeVramLoadedModels.has(key) ? [{ id: key }] : []
+            }))
+          })
+        )
+        return
+      }
+      if (url === '/single-gpu-lms/api/v1/models/unload') {
+        const chunks: Buffer[] = []
+        for await (const c of req) chunks.push(c as Buffer)
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { instance_id: string }
+        if (activeInferenceCount > 0) {
+          res.writeHead(500, { 'content-type': 'text/html' })
+          res.end('<!DOCTYPE html><html><body><pre>Internal Server Error</pre></body></html>')
+          return
+        }
+        activeVramLoadedModels.delete(body.instance_id)
+        vramLifecycleLog.push(`unload:${body.instance_id}`)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ instance_id: body.instance_id }))
+        return
+      }
+      if (url === '/single-gpu-lms/api/v1/models/load') {
+        const chunks: Buffer[] = []
+        for await (const c of req) chunks.push(c as Buffer)
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model: string }
+        if (activeInferenceCount > 0 || activeVramLoadedModels.size >= 1) {
+          res.writeHead(500, { 'content-type': 'text/html' })
+          res.end('<!DOCTYPE html><html><body><pre>Internal Server Error</pre></body></html>')
+          return
+        }
+        activeVramLoadedModels.add(body.model)
+        vramLifecycleLog.push(`load:${body.model}`)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ instance_id: body.model, status: 'loaded' }))
+        return
+      }
+      if (url === '/single-gpu-lms/v1/chat/completions') {
+        const chunks: Buffer[] = []
+        for await (const c of req) chunks.push(c as Buffer)
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model: string }
+        if (activeInferenceCount > 0 || !activeVramLoadedModels.has(body.model)) {
+          res.writeHead(500, { 'content-type': 'text/html' })
+          res.end('<!DOCTYPE html><html><body><pre>Internal Server Error</pre></body></html>')
+          return
+        }
+        activeInferenceCount++
+        vramLifecycleLog.push(`run:${body.model}`)
+        await new Promise((r) => setTimeout(r, 25))
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content: `Answer from ${body.model}` }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 15, completion_tokens: 6 }
+          })}\n\n`
+        )
+        res.write('data: [DONE]\n\n')
+        activeInferenceCount--
         res.end()
         return
       }
@@ -373,6 +471,79 @@ describe('Phase 3: Multi-Model Comparison & Intelligent AI Model Router', () => 
     expect(chatConv.messages).toHaveLength(2)
     expect(chatConv.messages[0]?.content).toBe('Compare event loops vs threads')
     expect(chatConv.messages[1]?.content).toBe('Recovered on local LM Studio')
+
+    db.close()
+  })
+
+  it('queues 4 models on a single-GPU LM Studio server sequentially: completes current model, unloads VRAM, loads next model, and prevents HTTP 500', async () => {
+    const db = openDatabase(':memory:')
+    const settings = new SettingsService(db)
+    const creds = new CredentialStore(db, testCipher)
+    const http = new HttpClient(() => settings.get())
+    const activity = new ActivityService(db)
+    const providers = new ProviderService(db, creds, http, activity, createLogger('p3-4m'))
+    const registry = new ModelRegistryService(db, providers)
+    const prompts = new PromptService(db)
+    const memory = new MemoryService(db)
+    const conversations = new ConversationService(db, providers, registry, prompts, memory, settings)
+    const comparison = new ComparisonService(db, providers, registry, conversations)
+
+    activeVramLoadedModels = new Set(['google/gemma-3-4b'])
+    activeInferenceCount = 0
+    vramLifecycleLog.length = 0
+
+    const singleGpuLms = providers.create({
+      kind: 'lmstudio',
+      name: 'Single GPU LM Studio',
+      baseUrl: `${origin}/single-gpu-lms/v1`,
+      enabled: true,
+      timeoutMs: 15_000,
+      defaultModel: 'google/gemma-3-4b',
+      params: {}
+    })
+    await providers.refreshModels(singleGpuLms.id)
+
+    const seenStages: string[] = []
+    const run = await comparison.runComparison(
+      {
+        runRequestId: 'cmp_4models_single_gpu',
+        prompt: 'Who is the best League of Legends champion by lore and abilities?',
+        attachments: [],
+        targets: [
+          { configId: singleGpuLms.id, modelId: 'qwen/qwen4-35b-a3b' },
+          { configId: singleGpuLms.id, modelId: 'google/gemma-3-4b' }, // Already loaded -> runs #1!
+          { configId: singleGpuLms.id, modelId: 'nvidia/nemotron-3-nano-4b' },
+          { configId: singleGpuLms.id, modelId: 'qwen/qwen3-vl-4b' }
+        ]
+      },
+      (ev) => {
+        if (ev.stageLabel) seenStages.push(`${ev.modelId} :: ${ev.stageLabel}`)
+      }
+    )
+
+    expect(run.results).toHaveLength(4)
+    for (const r of run.results) {
+      expect(r.status).toBe('complete')
+      expect(r.errorMessage).toBeNull()
+      expect(r.content).toBe(`Answer from ${r.modelId}`)
+    }
+
+    // Verify exact GPU lifecycle: already-loaded gemma-3-4b ran first, then strict unload -> load -> run for all remaining 3 models!
+    expect(vramLifecycleLog).toEqual([
+      'run:google/gemma-3-4b',
+      'unload:google/gemma-3-4b',
+      'load:qwen/qwen4-35b-a3b',
+      'run:qwen/qwen4-35b-a3b',
+      'unload:qwen/qwen4-35b-a3b',
+      'load:nvidia/nemotron-3-nano-4b',
+      'run:nvidia/nemotron-3-nano-4b',
+      'unload:nvidia/nemotron-3-nano-4b',
+      'load:qwen/qwen3-vl-4b',
+      'run:qwen/qwen3-vl-4b'
+    ])
+    expect(seenStages.some((s) => s.includes('Waiting for previous model to finish'))).toBe(true)
+    expect(seenStages.some((s) => s.includes('Unloading google/gemma-3-4b'))).toBe(true)
+    expect(seenStages.some((s) => s.includes('Loading qwen/qwen4-35b-a3b'))).toBe(true)
 
     db.close()
   })

@@ -244,6 +244,7 @@ export class ComparisonService {
       configId: string
       modelId: string
       event: StreamEvent
+      stageLabel?: string | null
       completedResult?: ComparisonResultDTO
     }) => void
   ): Promise<ComparisonRunDTO> {
@@ -319,7 +320,7 @@ export class ComparisonService {
       const regModel = this.registry.getModel(target.configId, target.modelId)
       const isAlreadyLoaded = regModel?.details?.state === 'loaded'
       const needsLocalVramQueue =
-        (providerKind === 'lmstudio' || providerKind === 'ollama') &&
+        (locality === 'local' || providerKind === 'lmstudio' || providerKind === 'ollama') &&
         (distinctModelsPerConfig.get(target.configId)?.size ?? 0) > 1
 
       return {
@@ -341,13 +342,60 @@ export class ComparisonService {
       return a.idx - b.idx
     })
 
+    // Assign queue position per local server so waiting panels immediately display their queue slot
+    const queueRankByConfig = new Map<string, number>()
+    for (const item of executionOrder) {
+      if (!item.needsLocalVramQueue) continue
+      const rank = (queueRankByConfig.get(item.target.configId) ?? 0) + 1
+      queueRankByConfig.set(item.target.configId, rank)
+      if (rank > 1) {
+        onTargetStream({
+          runRequestId: input.runRequestId,
+          runId,
+          resultId: item.resultId,
+          targetRequestId: item.targetRequestId,
+          configId: item.target.configId,
+          modelId: item.target.modelId,
+          stageLabel: `Waiting for previous model to finish (#${rank} in queue)…`,
+          event: { type: 'delta', text: '' }
+        })
+      }
+    }
+
     const tasks = executionOrder.map(async (item) => {
       const { target, resultId, targetRequestId, locality, needsLocalVramQueue } = item
+
+      const emitStage = (stageLabel: string | null) => {
+        onTargetStream({
+          runRequestId: input.runRequestId,
+          runId,
+          resultId,
+          targetRequestId,
+          configId: target.configId,
+          modelId: target.modelId,
+          stageLabel,
+          event: { type: 'delta', text: '' }
+        })
+      }
 
       const executeOne = async () => {
         if (this.cancelledQueuedTargets.has(targetRequestId)) {
           this.cancelledQueuedTargets.delete(targetRequestId)
           throw new ProviderError('cancelled', 'Request cancelled.')
+        }
+
+        if (needsLocalVramQueue) {
+          await this.providers.prepareExclusiveModel(
+            targetRequestId,
+            target.configId,
+            target.modelId,
+            (_phase, detail) => emitStage(detail)
+          )
+          if (this.cancelledQueuedTargets.has(targetRequestId)) {
+            this.cancelledQueuedTargets.delete(targetRequestId)
+            throw new ProviderError('cancelled', 'Request cancelled.')
+          }
+          emitStage('Generating response…')
         }
 
         const messages = this.buildMessagesForTarget(
@@ -358,28 +406,54 @@ export class ComparisonService {
           target.modelId
         )
 
-        return this.providers.streamMessages(
-          targetRequestId,
-          target.configId,
-          target.modelId,
-          messages,
-          params,
-          (ev) => {
-            if (ev.type === 'delta') accumulated += ev.text
-            if (ev.type !== 'error') {
-              onTargetStream({
-                runRequestId: input.runRequestId,
-                runId,
-                resultId,
-                targetRequestId,
-                configId: target.configId,
-                modelId: target.modelId,
-                event: ev
-              })
-            }
-          },
-          'comparison.turn'
-        )
+        const runStream = (reqId: string) =>
+          this.providers.streamMessages(
+            reqId,
+            target.configId,
+            target.modelId,
+            messages,
+            params,
+            (ev) => {
+              if (ev.type === 'delta' && ev.text) accumulated += ev.text
+              if (ev.type !== 'error') {
+                onTargetStream({
+                  runRequestId: input.runRequestId,
+                  runId,
+                  resultId,
+                  targetRequestId,
+                  configId: target.configId,
+                  modelId: target.modelId,
+                  stageLabel: ev.type === 'delta' && ev.text ? null : undefined,
+                  event: ev
+                })
+              }
+            },
+            'comparison.turn'
+          )
+
+        try {
+          return await runStream(targetRequestId)
+        } catch (firstErr) {
+          const pe = toProviderError(firstErr)
+          if (
+            needsLocalVramQueue &&
+            pe.code === 'server' &&
+            accumulated.length === 0 &&
+            !this.cancelledQueuedTargets.has(targetRequestId)
+          ) {
+            emitStage(`Retrying model load for ${target.modelId}…`)
+            await new Promise((r) => setTimeout(r, 1200))
+            await this.providers.prepareExclusiveModel(
+              `${targetRequestId}_retry`,
+              target.configId,
+              target.modelId,
+              (_phase, detail) => emitStage(detail)
+            )
+            emitStage('Generating response…')
+            return await runStream(`${targetRequestId}_retry`)
+          }
+          throw firstErr
+        }
       }
 
       let accumulated = ''
@@ -485,5 +559,6 @@ export class ComparisonService {
   cancelTarget(targetRequestId: string): void {
     this.cancelledQueuedTargets.add(targetRequestId)
     this.providers.cancel(targetRequestId)
+    this.providers.cancel(`${targetRequestId}_retry`)
   }
 }

@@ -198,6 +198,60 @@ export class OllamaAdapter implements ProviderAdapter {
     yield { type: 'done', finishReason: finish }
   }
 
+  async prepareExclusiveModel(
+    ctx: ProviderContext,
+    targetModel: string,
+    onPhase?: (phase: 'unloading' | 'loading', detail: string) => void
+  ): Promise<void> {
+    let runningModels: { name?: string; model?: string }[] = []
+    try {
+      const psRes = await ctx.http.request({
+        ...this.req(ctx, Math.min(ctx.config.timeoutMs, 15_000)),
+        url: joinUrl(ctx.config.baseUrl, 'api/ps')
+      })
+      const body = await psRes.json<{ models?: { name?: string; model?: string }[] }>()
+      if (Array.isArray(body?.models)) runningModels = body.models
+    } catch (e) {
+      if (e instanceof ProviderError && (e.code === 'cancelled' || e.code === 'policy')) throw e
+      return
+    }
+
+    const targetNorm = targetModel.trim().toLowerCase()
+    let targetLoaded = false
+    const toUnload: string[] = []
+    for (const m of runningModels) {
+      const name = (m.model ?? m.name ?? '').trim()
+      if (!name) continue
+      if (name.toLowerCase() === targetNorm) {
+        targetLoaded = true
+      } else {
+        toUnload.push(name)
+      }
+    }
+
+    if (toUnload.length > 0) {
+      onPhase?.('unloading', `Unloading ${toUnload.join(', ')} from memory…`)
+      for (const modelName of toUnload) {
+        if (ctx.signal?.aborted) throw new ProviderError('cancelled', 'Request cancelled.')
+        try {
+          const r = await ctx.http.request({
+            ...this.req(ctx, Math.min(Math.max(ctx.config.timeoutMs, 30_000), 90_000)),
+            url: joinUrl(ctx.config.baseUrl, 'api/generate'),
+            body: { model: modelName, keep_alive: 0 }
+          })
+          await r.text()
+        } catch (e) {
+          if (e instanceof ProviderError && (e.code === 'cancelled' || e.code === 'policy')) throw e
+        }
+      }
+      await new Promise((r) => setTimeout(r, 300))
+    }
+
+    if (!targetLoaded) {
+      onPhase?.('loading', `Loading ${targetModel} into memory…`)
+    }
+  }
+
   async pullModel(ctx: ProviderContext, model: string, onProgress: (p: OllamaPullProgress) => void): Promise<void> {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._\-/:]{0,199}$/.test(model)) {
       throw new ProviderError('bad_request', 'Invalid model name. Use names like "llama3.2" or "qwen2.5:7b".')

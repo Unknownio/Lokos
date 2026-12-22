@@ -18,6 +18,7 @@ import {
   Copy,
   FileCode2,
   HardDrive,
+  Loader2,
   MessageSquarePlus,
   Paperclip,
   Play,
@@ -529,11 +530,16 @@ function ArenaTab() {
                         ) : panel.text ? (
                           <MarkdownMessage content={panel.text} />
                         ) : (
-                          <p className="text-xs text-[var(--fg-muted)]">
-                            {panel.status === 'streaming'
-                              ? 'Streaming response…'
-                              : 'Cancelled before first token.'}
-                          </p>
+                          <div className="flex items-center gap-2 text-xs text-[var(--fg-muted)]">
+                            {panel.status === 'streaming' && (
+                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                            )}
+                            <span>
+                              {panel.status === 'streaming'
+                                ? (panel.stageLabel ?? 'Streaming response…')
+                                : 'Cancelled before first token.'}
+                            </span>
+                          </div>
                         )}
                       </div>
                     </div>

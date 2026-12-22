@@ -143,9 +143,117 @@ export class LMStudioAdapter extends OpenAICompatibleAdapter {
     })
   }
 
-  /** LM Studio's native REST API lives at <root>/api/v0, next to the OpenAI-compatible /v1. */
+  /** LM Studio's native REST API lives at <root>/api/v0 and <root>/api/v1, next to the OpenAI-compatible /v1. */
   private nativeRoot(baseUrl: string): string {
     return baseUrl.replace(/\/v1\/?$/, '')
+  }
+
+  /**
+   * Explicitly unloads any other active LLM/VLM instances in LM Studio via `POST /api/v1/models/unload`
+   * and loads `targetModel` via `POST /api/v1/models/load` so multi-model Arena runs never exhaust VRAM.
+   */
+  async prepareExclusiveModel(
+    ctx: ProviderContext,
+    targetModel: string,
+    onPhase?: (phase: 'unloading' | 'loading', detail: string) => void
+  ): Promise<void> {
+    const root = this.nativeRoot(ctx.config.baseUrl)
+    const headers = this.headers(ctx)
+
+    interface LmStudioV1ModelEntry {
+      type?: string
+      key?: string
+      selected_variant?: string
+      loaded_instances?: { id?: string }[]
+    }
+
+    let v1Models: LmStudioV1ModelEntry[] | null = null
+    try {
+      const listRes = await ctx.http.request({
+        ...this.req(ctx),
+        timeoutMs: Math.min(ctx.config.timeoutMs, 15_000),
+        url: joinUrl(root, 'api/v1/models'),
+        headers
+      })
+      const body = await listRes.json<{ models?: LmStudioV1ModelEntry[] }>()
+      if (Array.isArray(body?.models)) {
+        v1Models = body.models
+      }
+    } catch (e) {
+      // Older LM Studio versions (< 0.4) or minimal mock servers lack /api/v1/models — proceed normally.
+      if (e instanceof ProviderError && (e.code === 'cancelled' || e.code === 'policy')) throw e
+      return
+    }
+
+    if (!v1Models) return
+
+    const targetNorm = targetModel.trim().toLowerCase()
+    const instancesToUnload: string[] = []
+    let targetAlreadyLoaded = false
+
+    for (const m of v1Models) {
+      if (m.type === 'embedding' || m.type === 'embeddings') continue
+      const instances = Array.isArray(m.loaded_instances) ? m.loaded_instances : []
+      if (instances.length === 0) continue
+
+      const keyNorm = (m.key ?? '').trim().toLowerCase()
+      const variantNorm = (m.selected_variant ?? '').trim().toLowerCase()
+      for (const inst of instances) {
+        const instId = (inst?.id ?? '').trim()
+        if (!instId) continue
+        const instNorm = instId.toLowerCase()
+        const matchesTarget =
+          keyNorm === targetNorm ||
+          variantNorm === targetNorm ||
+          instNorm === targetNorm ||
+          instNorm.startsWith(`${targetNorm}:`)
+        if (matchesTarget && !targetAlreadyLoaded) {
+          targetAlreadyLoaded = true
+        } else {
+          instancesToUnload.push(instId)
+        }
+      }
+    }
+
+    if (instancesToUnload.length > 0) {
+      onPhase?.(
+        'unloading',
+        `Unloading ${instancesToUnload.join(', ')} from memory…`
+      )
+      for (const instanceId of instancesToUnload) {
+        if (ctx.signal?.aborted) throw new ProviderError('cancelled', 'Request cancelled.')
+        try {
+          const unloadRes = await ctx.http.request({
+            ...this.req(ctx),
+            timeoutMs: Math.min(Math.max(ctx.config.timeoutMs, 45_000), 120_000),
+            url: joinUrl(root, 'api/v1/models/unload'),
+            headers,
+            body: { instance_id: instanceId }
+          })
+          await unloadRes.text()
+        } catch (e) {
+          if (e instanceof ProviderError && (e.code === 'cancelled' || e.code === 'policy')) {
+            throw e
+          }
+          // Ignore if instance already unloaded concurrently
+        }
+      }
+      // Give GPU driver (CUDA / Vulkan / Metal) a brief moment to release VRAM pages cleanly
+      await new Promise((r) => setTimeout(r, 400))
+    }
+
+    if (!targetAlreadyLoaded) {
+      if (ctx.signal?.aborted) throw new ProviderError('cancelled', 'Request cancelled.')
+      onPhase?.('loading', `Loading ${targetModel} into memory…`)
+      const loadRes = await ctx.http.request({
+        ...this.req(ctx),
+        timeoutMs: Math.max(ctx.config.timeoutMs, 300_000),
+        url: joinUrl(root, 'api/v1/models/load'),
+        headers,
+        body: { model: targetModel }
+      })
+      await loadRes.text()
+    }
   }
 
   override async listModels(ctx: ProviderContext): Promise<ModelInfo[]> {
