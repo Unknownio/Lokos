@@ -7,12 +7,15 @@ import {
   Bot,
   ChevronDown,
   ChevronRight,
+  CheckCircle2,
   Columns2,
   Cpu,
   Download,
   Edit3,
   ExternalLink,
   FileText,
+  GitBranch,
+  Loader2,
   MessageSquare,
   MessageSquarePlus,
   MoreHorizontal,
@@ -21,6 +24,8 @@ import {
   PanelLeftOpen,
   PanelRight,
   Pin,
+  RefreshCw,
+  RotateCw,
   Search,
   Settings,
   ShieldCheck,
@@ -99,10 +104,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   const updateConversation = useAppStore((s) => s.updateConversation)
   const deleteConversation = useAppStore((s) => s.deleteConversation)
   const updateStatus = useAppStore((s) => s.updateStatus)
+  const updateModalOpen = useAppStore((s) => s.updateModalOpen)
+  const setUpdateModalOpen = useAppStore((s) => s.setUpdateModalOpen)
+  const checkForUpdates = useAppStore((s) => s.checkForUpdates)
+  const applyUpdate = useAppStore((s) => s.applyUpdate)
+  const cancelUpdate = useAppStore((s) => s.cancelUpdate)
+  const relaunchForUpdate = useAppStore((s) => s.relaunchForUpdate)
   const toasts = useAppStore((s) => s.toasts)
   const dismissToast = useAppStore((s) => s.dismissToast)
-
-  const [updateModalOpen, setUpdateModalOpen] = useState(false)
 
   // Expandable sidebar groups
   const [workspacesOpen, setWorkspacesOpen] = useState(true)
@@ -646,17 +655,39 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           {/* Right: Searchable Model Selector + Status + Workspace Controls */}
           <div className="titlebar-no-drag flex shrink-0 items-center gap-1.5">
-            {updateStatus.state === 'update-available' && updateStatus.latestVersion && (
+            {(updateStatus.state === 'update-available' ||
+              updateStatus.state === 'downloading' ||
+              updateStatus.state === 'installing' ||
+              updateStatus.state === 'ready-to-restart') && (
               <button
                 type="button"
                 onClick={() => setUpdateModalOpen(true)}
-                title={`Lokos v${updateStatus.latestVersion} is available on Unknownio/Lokos`}
+                title={updateStatus.message ?? 'Open Lokos Update Center'}
                 className="cursor-pointer"
               >
-                <Badge tone="accent" className="hover:opacity-90">
-                  <ArrowUpCircle className="h-3 w-3" />
-                  Update v{updateStatus.latestVersion}
-                </Badge>
+                {updateStatus.state === 'ready-to-restart' ? (
+                  <Badge tone="ok" className="hover:opacity-90">
+                    <RotateCw className="h-3 w-3" />
+                    Restart to Update
+                  </Badge>
+                ) : updateStatus.state === 'downloading' || updateStatus.state === 'installing' ? (
+                  <Badge tone="accent" className="hover:opacity-90">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    {updateStatus.state === 'downloading'
+                      ? `Downloading${updateStatus.progressPercent !== null ? ` ${updateStatus.progressPercent}%` : '…'}`
+                      : `Updating${updateStatus.progressPercent !== null ? ` ${updateStatus.progressPercent}%` : '…'}`}
+                  </Badge>
+                ) : (
+                  <Badge tone="accent" className="hover:opacity-90">
+                    <ArrowUpCircle className="h-3 w-3" />
+                    {updateStatus.latestVersion &&
+                    updateStatus.latestVersion !== updateStatus.currentVersion
+                      ? `Update v${updateStatus.latestVersion}`
+                      : updateStatus.commitsBehind > 0
+                        ? `Update · ${updateStatus.commitsBehind} commit${updateStatus.commitsBehind === 1 ? '' : 's'}`
+                        : `Update v${updateStatus.latestVersion ?? ''}`}
+                  </Badge>
+                )}
               </button>
             )}
 
@@ -805,51 +836,225 @@ export function AppShell({ children }: { children: ReactNode }) {
         onClose={() => setSearchPaletteOpen(false)}
       />
 
-      {/* GitHub Update Available Modal */}
+      {/* Lokos Update Center Modal */}
       <Modal
         open={updateModalOpen}
         onClose={() => setUpdateModalOpen(false)}
-        title={`Update Available — Lokos v${updateStatus.latestVersion ?? ''}`}
-        subtitle={`Current version: v${updateStatus.currentVersion} · Source: github.com/Unknownio/Lokos`}
+        title={
+          updateStatus.state === 'ready-to-restart'
+            ? `Update Ready — Lokos v${updateStatus.latestVersion ?? updateStatus.currentVersion}`
+            : updateStatus.state === 'downloading' || updateStatus.state === 'installing'
+              ? 'Installing Lokos Update…'
+              : updateStatus.state === 'update-available'
+                ? `Update Available — ${updateStatus.releaseName ?? `Lokos v${updateStatus.latestVersion ?? ''}`}`
+                : `Lokos Update Center — v${updateStatus.currentVersion}`
+        }
+        subtitle={`Installed: v${updateStatus.currentVersion}${updateStatus.currentCommit ? ` (${updateStatus.currentCommit.slice(0, 7)})` : ''} · Mode: ${updateStatus.installKind === 'git' ? 'Git Workspace Auto-Updater' : 'Desktop Package'} · github.com/Unknownio/Lokos`}
         width="lg"
         footer={
-          <>
-            <Button size="sm" variant="ghost" onClick={() => setUpdateModalOpen(false)}>
-              Later
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => {
-                void ipcInvoke('app:openExternal', { url: updateStatus.releaseUrl })
-                setUpdateModalOpen(false)
-              }}
-            >
-              Download on GitHub
-              <ExternalLink className="h-3.5 w-3.5" />
-            </Button>
-          </>
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void ipcInvoke('app:openExternal', { url: updateStatus.releaseUrl || updateStatus.repoUrl })}
+              >
+                Open on GitHub
+                <ExternalLink className="h-3.25 w-3.25" />
+              </Button>
+              {updateStatus.state !== 'downloading' && updateStatus.state !== 'installing' && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={updateStatus.state === 'checking'}
+                  onClick={() => void checkForUpdates(true)}
+                >
+                  <RefreshCw
+                    className={clsx(
+                      'h-3.25 w-3.25',
+                      updateStatus.state === 'checking' && 'animate-spin'
+                    )}
+                  />
+                  {updateStatus.state === 'checking' ? 'Checking…' : 'Check Again'}
+                </Button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {updateStatus.state === 'downloading' ? (
+                <Button size="sm" variant="danger" onClick={() => void cancelUpdate()}>
+                  Cancel Download
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={updateStatus.state === 'installing'}
+                  onClick={() => setUpdateModalOpen(false)}
+                >
+                  Close
+                </Button>
+              )}
+
+              {updateStatus.state === 'ready-to-restart' && (
+                <Button size="sm" variant="primary" onClick={() => void relaunchForUpdate()}>
+                  <RotateCw className="h-3.5 w-3.5" />
+                  {updateStatus.downloadedInstallerPath
+                    ? 'Launch Installer & Quit'
+                    : 'Restart Lokos Now'}
+                </Button>
+              )}
+
+              {(updateStatus.state === 'update-available' || updateStatus.state === 'error') &&
+                updateStatus.canAutoInstall && (
+                  <Button size="sm" variant="primary" onClick={() => void applyUpdate()}>
+                    <Download className="h-3.5 w-3.5" />
+                    {updateStatus.installKind === 'git'
+                      ? 'Pull, Build & Update Now'
+                      : updateStatus.installerAsset && updateStatus.installerAsset.sizeBytes > 0
+                        ? `Download & Install (${(updateStatus.installerAsset.sizeBytes / (1024 * 1024)).toFixed(1)} MB)`
+                        : 'Download & Install'}
+                  </Button>
+                )}
+
+              {updateStatus.state === 'update-available' && !updateStatus.canAutoInstall && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    void ipcInvoke('app:openExternal', { url: updateStatus.releaseUrl })
+                    setUpdateModalOpen(false)
+                  }}
+                >
+                  Download on GitHub
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
+          </div>
         }
       >
         <div className="space-y-3 text-[12.5px]">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
-            <span className="font-medium text-[var(--fg-primary)]">
-              {updateStatus.releaseName ?? `v${updateStatus.latestVersion}`}
-            </span>
+          {/* Version & Channel Comparison Banner */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-[12px] text-[var(--fg-secondary)]">
+                v{updateStatus.currentVersion}
+                {updateStatus.currentCommit ? ` (${updateStatus.currentCommit.slice(0, 7)})` : ''}
+              </span>
+              {updateStatus.latestVersion && (
+                <>
+                  <span className="text-[var(--fg-muted)]">→</span>
+                  <span className="font-mono text-[12px] font-semibold text-[var(--fg-primary)]">
+                    v{updateStatus.latestVersion}
+                    {updateStatus.latestCommit ? ` (${updateStatus.latestCommit.slice(0, 7)})` : ''}
+                  </span>
+                </>
+              )}
+              {updateStatus.commitsBehind > 0 && (
+                <Badge tone="accent">
+                  <GitBranch className="h-2.75 w-2.75" />
+                  {updateStatus.commitsBehind} new commit{updateStatus.commitsBehind === 1 ? '' : 's'}
+                </Badge>
+              )}
+              {updateStatus.state === 'up-to-date' && (
+                <Badge tone="ok">
+                  <CheckCircle2 className="h-2.75 w-2.75" />
+                  Up to date
+                </Badge>
+              )}
+            </div>
+
             {updateStatus.publishedAt && (
               <span className="font-mono text-[11px] text-[var(--fg-muted)]">
-                Published {updateStatus.publishedAt.slice(0, 10)}
+                Updated {updateStatus.publishedAt.slice(0, 10)}
               </span>
             )}
           </div>
 
-          {updateStatus.releaseNotes ? (
-            <div className="max-h-72 overflow-y-auto rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-code)] p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--fg-secondary)]">
+          {/* Live Download / Git Build Progress Bar */}
+          {(updateStatus.state === 'downloading' ||
+            updateStatus.state === 'installing' ||
+            updateStatus.state === 'ready-to-restart') && (
+            <div className="space-y-1.5 rounded-[8px] border border-[var(--accent)]/35 bg-[var(--accent-soft)]/40 p-3">
+              <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                <span className="font-medium text-[var(--fg-primary)]">
+                  {updateStatus.stageLabel ?? updateStatus.message ?? 'Updating…'}
+                </span>
+                <span className="shrink-0 font-mono text-[11px] text-[var(--fg-secondary)]">
+                  {updateStatus.downloadedBytes !== null && updateStatus.totalBytes
+                    ? `${(updateStatus.downloadedBytes / (1024 * 1024)).toFixed(1)} / ${(updateStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB`
+                    : updateStatus.progressPercent !== null
+                      ? `${updateStatus.progressPercent}%`
+                      : ''}
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
+                <div
+                  className={clsx(
+                    'h-full rounded-full transition-all duration-200',
+                    updateStatus.state === 'ready-to-restart'
+                      ? 'bg-[var(--ok)]'
+                      : 'bg-[var(--accent)]'
+                  )}
+                  style={{ width: `${Math.max(6, updateStatus.progressPercent ?? 25)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Error Notice */}
+          {updateStatus.state === 'error' && updateStatus.message && (
+            <div className="rounded-[8px] border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]">
+              {updateStatus.message}
+            </div>
+          )}
+
+          {/* Commit Changelog Cards (when fetched from Git branch) */}
+          {updateStatus.commits.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold tracking-wider text-[var(--fg-muted)] uppercase">
+                Incoming Commits ({updateStatus.commits.length})
+              </div>
+              <div className="max-h-64 space-y-1 overflow-y-auto rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-code)] p-2">
+                {updateStatus.commits.map((c) => (
+                  <div
+                    key={c.sha}
+                    className="flex items-start justify-between gap-2 rounded-[6px] px-2 py-1.5 hover:bg-[var(--bg-hover)]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void ipcInvoke('app:openExternal', { url: c.url })}
+                          className="shrink-0 font-mono text-[11px] text-[var(--accent)] hover:underline cursor-pointer"
+                        >
+                          {c.shortSha}
+                        </button>
+                        <span className="truncate text-[12px] font-medium text-[var(--fg-primary)]">
+                          {c.title}
+                        </span>
+                      </div>
+                      {(c.author || c.date) && (
+                        <div className="mt-0.5 text-[10.5px] text-[var(--fg-muted)]">
+                          {[c.author, c.date ? c.date.slice(0, 10) : null]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : updateStatus.releaseNotes ? (
+            <div className="max-h-64 overflow-y-auto rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-code)] p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--fg-secondary)]">
               {updateStatus.releaseNotes}
             </div>
           ) : (
             <p className="text-[12px] text-[var(--fg-muted)]">
-              A newer release is available on the official Unknownio/Lokos GitHub repository.
+              {updateStatus.message ??
+                'Checks both official GitHub Releases and main branch commits on Unknownio/Lokos.'}
             </p>
           )}
         </div>

@@ -473,5 +473,12 @@ export const MIGRATIONS: Migration[] = [
       );
       CREATE INDEX idx_user_documents_updated ON user_documents(updated_at DESC);
     `
+  },
+  {
+    version: 12,
+    name: 'phase4_agents_continue_until_done',
+    sql: `
+      ALTER TABLE agents ADD COLUMN continue_until_done INTEGER NOT NULL DEFAULT 1;
+    `
   }
 ]

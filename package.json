@@ -1,6 +1,6 @@
 {
   "name": "lokos",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Lokos - a local-first universal AI desktop assistant",
   "main": "./out/main/index.js",
   "scripts": {

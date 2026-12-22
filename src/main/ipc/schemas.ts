@@ -40,12 +40,13 @@ const agentInput = z
     workspaceFolders: z.array(z.string().min(1).max(1024)).max(20),
     enabledTools: z.array(agentToolId).max(30),
     approvalMode: z.enum(['confirm-all', 'confirm-sensitive', 'autonomous']),
-    maxSteps: z.number().int().min(1).max(25),
+    maxSteps: z.number().int().min(1).max(30),
     voiceAutoSpeak: z.boolean(),
     screenWatchEnabled: z.boolean(),
     screenSourceId: z.string().max(200).nullable(),
     useFreeFileMap: z.boolean().optional(),
-    promptCloudEscalation: z.boolean().optional()
+    promptCloudEscalation: z.boolean().optional(),
+    continueUntilDone: z.boolean().optional()
   })
   .strict()
 
@@ -374,9 +375,12 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
     .object({ runId: uuid, resultId: uuid })
     .strict(),
 
-  /* GitHub Release Updates (Unknownio/Lokos) */
+  /* GitHub Release & Git Workspace Updates (Unknownio/Lokos) */
   'updates:status': none,
   'updates:check': none,
+  'updates:apply': none,
+  'updates:cancel': none,
+  'updates:relaunch': none,
 
   /* Phase 4: Agents, Workspace Folders, Voice, Screen Watch & Computer Control */
   'agents:tools': none,

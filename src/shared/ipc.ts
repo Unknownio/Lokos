@@ -213,9 +213,12 @@ export interface IpcInvokeMap {
   'comparison:selectPreferred': { req: { runId: string; resultId: string | null }; res: ComparisonRunDTO }
   'comparison:continueInChat': { req: { runId: string; resultId: string }; res: ConversationDetailDTO }
 
-  /* GitHub Release Updates (Unknownio/Lokos) */
+  /* GitHub Release & Git Workspace Updates (Unknownio/Lokos) */
   'updates:status': { req: void; res: UpdateStatusDTO }
   'updates:check': { req: void; res: UpdateStatusDTO }
+  'updates:apply': { req: void; res: UpdateStatusDTO }
+  'updates:cancel': { req: void; res: UpdateStatusDTO }
+  'updates:relaunch': { req: void; res: { ok: boolean; message: string } }
 
   /* Phase 4: Agents, Workspace Folders, Voice Transcription, Screen Watch & Computer Control */
   'agents:tools': { req: void; res: AgentToolDescriptor[] }
@@ -443,6 +446,9 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'comparison:continueInChat',
   'updates:status',
   'updates:check',
+  'updates:apply',
+  'updates:cancel',
+  'updates:relaunch',
   'agents:tools',
   'agents:list',
   'agents:create',

@@ -27,7 +27,16 @@ interface OllamaShow {
 }
 
 interface OllamaChatChunk {
-  message?: { content?: string; thinking?: string }
+  message?: {
+    content?: string
+    thinking?: string
+    tool_calls?: {
+      function?: {
+        name?: string
+        arguments?: Record<string, unknown> | string
+      }
+    }[]
+  }
   done?: boolean
   done_reason?: string
   prompt_eval_count?: number
@@ -163,6 +172,24 @@ export class OllamaAdapter implements ProviderAdapter {
       if (chunk.error) throw new ProviderError('server', `Ollama: ${chunk.error}`)
       if (chunk.message?.thinking) yield { type: 'thinking', text: chunk.message.thinking }
       if (chunk.message?.content) yield { type: 'delta', text: chunk.message.content }
+      if (Array.isArray(chunk.message?.tool_calls) && chunk.message.tool_calls.length > 0) {
+        for (const tc of chunk.message.tool_calls) {
+          const fnName = tc.function?.name?.trim()
+          if (!fnName) continue
+          let fnArgs: unknown = tc.function?.arguments ?? {}
+          if (typeof fnArgs === 'string') {
+            try {
+              fnArgs = JSON.parse(fnArgs)
+            } catch {
+              // leave string as-is for normalizer
+            }
+          }
+          yield {
+            type: 'delta',
+            text: `\n<tool_call>${JSON.stringify({ name: fnName, arguments: fnArgs })}</tool_call>`
+          }
+        }
+      }
       if (chunk.done) {
         finish = chunk.done_reason ?? 'stop'
         yield { type: 'usage', usage: { inputTokens: chunk.prompt_eval_count ?? null, outputTokens: chunk.eval_count ?? null } }

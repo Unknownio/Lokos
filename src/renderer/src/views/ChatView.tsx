@@ -123,6 +123,7 @@ export function ChatView() {
   const updateSettings = useAppStore((s) => s.updateSettings)
   const activeConversation = useAppStore((s) => s.activeConversation)
   const activeStreams = useAppStore((s) => s.activeStreams)
+  const queuedChatMessages = useAppStore((s) => s.queuedChatMessages)
   const chatTarget = useAppStore((s) => s.chatTarget)
   const setChatTarget = useAppStore((s) => s.setChatTarget)
   const startConversation = useAppStore((s) => s.startConversation)
@@ -131,6 +132,10 @@ export function ChatView() {
   const editChatMessage = useAppStore((s) => s.editChatMessage)
   const regenerateChatTurn = useAppStore((s) => s.regenerateChatTurn)
   const cancelChatStream = useAppStore((s) => s.cancelChatStream)
+  const enqueueChatMessage = useAppStore((s) => s.enqueueChatMessage)
+  const removeQueuedChatMessage = useAppStore((s) => s.removeQueuedChatMessage)
+  const clearQueuedChatMessages = useAppStore((s) => s.clearQueuedChatMessages)
+  const sendQueuedChatMessageNow = useAppStore((s) => s.sendQueuedChatMessageNow)
   const compactConversation = useAppStore((s) => s.compactConversation)
   const clearConversationCompaction = useAppStore((s) => s.clearConversationCompaction)
   const compactingConversationId = useAppStore((s) => s.compactingConversationId)
@@ -167,6 +172,9 @@ export function ChatView() {
   const currentStream = activeConversation
     ? activeStreams[activeConversation.id] ?? null
     : null
+  const queuedForChat = activeConversation
+    ? queuedChatMessages[activeConversation.id] ?? []
+    : []
 
   const isAuto = chatTarget.configId === 'auto' || chatTarget.modelId === 'auto'
   const selectedProvider = useMemo(
@@ -381,7 +389,17 @@ export function ChatView() {
   }
 
   const handleSend = async () => {
-    if ((!composerText.trim() && attachments.length === 0) || currentStream) return
+    if (!composerText.trim() && attachments.length === 0) return
+    if (currentStream && activeConversation) {
+      enqueueChatMessage(activeConversation.id, {
+        content: composerText,
+        attachments,
+        forceWebSearch
+      })
+      setComposerText('')
+      setAttachments([])
+      return
+    }
     if (!chatTarget.configId || !chatTarget.modelId.trim()) {
       pushToast('error', 'Select or connect a model first.')
       return
@@ -548,6 +566,79 @@ export function ChatView() {
         </div>
       )}
 
+      {/* Queued Messages Strip (auto-dispatches FIFO when active stream completes) */}
+      {activeConversation && queuedForChat.length > 0 && (
+        <div className="rounded-[9px] border border-[var(--accent)]/35 bg-[var(--accent-soft)]/50 px-3 py-2 text-[11.5px]">
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="font-semibold text-[var(--fg-primary)]">
+              Queued Messages ({queuedForChat.length}) — sends automatically when current reply finishes
+            </span>
+            {queuedForChat.length > 1 && (
+              <button
+                type="button"
+                onClick={() => clearQueuedChatMessages(activeConversation.id)}
+                className="text-[10.5px] font-medium text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+              >
+                Clear queue
+              </button>
+            )}
+          </div>
+          <div className="space-y-1">
+            {queuedForChat.map((q, idx) => (
+              <div
+                key={q.id}
+                className="flex items-center justify-between gap-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.25"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)]">
+                    #{idx + 1}
+                  </span>
+                  <span className="truncate text-[12px] text-[var(--fg-primary)]">
+                    {q.content.trim() || `(${q.attachments.length} attachment${q.attachments.length === 1 ? '' : 's'})`}
+                  </span>
+                  {q.attachments.length > 0 && q.content.trim() && (
+                    <Badge tone="neutral">+{q.attachments.length} file</Badge>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void sendQueuedChatMessageNow(activeConversation.id, q.id)}
+                    title="Interrupt current stream and send this message immediately"
+                    className="rounded px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                  >
+                    Send Now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const removed = removeQueuedChatMessage(activeConversation.id, q.id)
+                      if (removed) {
+                        setComposerText(removed.content)
+                        setAttachments(removed.attachments)
+                        textareaRef.current?.focus()
+                      }
+                    }}
+                    title="Move back into composer to edit"
+                    className="rounded px-1.5 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeQueuedChatMessage(activeConversation.id, q.id)}
+                    title="Remove from queue"
+                    className="rounded p-0.5 text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+                  >
+                    <X className="h-3.25 w-3.25" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* IDE-Grade Message Composer Surface */}
       <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors focus-within:border-[var(--border-focus)]">
         <textarea
@@ -564,9 +655,11 @@ export function ChatView() {
           placeholder={
             enabledProviders.length === 0
               ? 'Connect a local or cloud AI provider to start…'
-              : isAuto
-                ? 'Ask anything — Auto Router will select the best model…'
-                : `Message ${chatTarget.modelId || selectedProvider?.name || 'model'}…`
+              : currentStream
+                ? 'AI is responding — type & press Enter to queue your next message…'
+                : isAuto
+                  ? 'Ask anything — Auto Router will select the best model…'
+                  : `Message ${chatTarget.modelId || selectedProvider?.name || 'model'}…`
           }
           className="block max-h-56 w-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[13.5px] leading-[1.55] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
         />
@@ -851,14 +944,28 @@ export function ChatView() {
             )}
 
             {currentStream && activeConversation ? (
-              <Button
-                size="xs"
-                variant="danger"
-                onClick={() => void cancelChatStream(activeConversation.id)}
-              >
-                <Square className="h-3 w-3" />
-                Stop
-              </Button>
+              <div className="flex items-center gap-1.5">
+                {(composerText.trim().length > 0 || attachments.length > 0) && (
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    disabled={visionUnsupported}
+                    onClick={() => void handleSend()}
+                    title="Queue message to send automatically after current response (Enter)"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Queue
+                  </Button>
+                )}
+                <Button
+                  size="xs"
+                  variant="danger"
+                  onClick={() => void cancelChatStream(activeConversation.id)}
+                >
+                  <Square className="h-3 w-3" />
+                  Stop
+                </Button>
+              </div>
             ) : (
               <button
                 type="button"

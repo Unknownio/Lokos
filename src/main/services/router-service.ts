@@ -17,6 +17,7 @@ import type {
 } from '@shared/types'
 import type { Db } from '../db/database'
 import { ProviderError, toProviderError } from '../providers/errors'
+import { inferTypeFromId } from '../providers/openai-compatible'
 import type { ActivityService } from './activity-service'
 import type { ModelRegistryService } from './model-registry-service'
 import type { ProviderService } from './provider-service'
@@ -340,12 +341,23 @@ export class RouterService {
     const requiredContext = classification.estimatedInputTokens + Math.min(expectedOut, 4096)
     const histLatency = this.historicalLatencyMap()
     const allModels = this.registry.listAll()
+    const providersList = this.providers.list()
+    const providerById = new Map(providersList.map((p) => [p.id, p]))
 
-    // Also include synthetic defaultModel entries for enabled providers whose model list hasn't been fetched yet
+    // Also include synthetic defaultModel entries for enabled chat providers whose model list hasn't been fetched yet
     const seenKeys = new Set(allModels.map((m) => `${m.configId}::${m.modelId}`))
     const candidatesPool: RegistryModelDTO[] = [...allModels]
-    for (const p of this.providers.list()) {
+    for (const p of providersList) {
       if (p.enabled && p.defaultModel && !seenKeys.has(`${p.id}::${p.defaultModel}`)) {
+        const inferredType = inferTypeFromId(p.defaultModel)
+        const isSpeechOnlyServer =
+          /:8880\b/i.test(p.baseUrl) ||
+          /\b(kokoro|openedai-speech|speaches|faster-whisper|whisper-asr)\b/i.test(
+            `${p.name} ${p.baseUrl}`
+          )
+        if (isSpeechOnlyServer || inferredType !== 'chat') {
+          continue
+        }
         candidatesPool.push({
           configId: p.id,
           providerKind: p.kind,
@@ -355,7 +367,7 @@ export class RouterService {
           modelId: p.defaultModel,
           displayName: p.defaultModel,
           description: null,
-          type: 'chat',
+          type: inferredType,
           contextWindow: null,
           maxOutputTokens: null,
           capabilities: { streaming: true, tools: null, vision: null, embedding: false, reasoning: null },
@@ -418,6 +430,16 @@ export class RouterService {
             m.providerKind === 'gemini'
               ? 'Excluded by Free & Local ($0) Only router mode (enable "AI Studio Free Tier" on Gemini if using a free key)'
               : 'Excluded by router Free & Local ($0) Only preference'
+        })
+        continue
+      }
+      if (s.localOnlyMode && providerById.get(m.configId)?.networkLocality === 'public') {
+        rejected.push({
+          configId: m.configId,
+          providerName: m.providerName,
+          modelId: m.modelId,
+          locality: m.locality,
+          reason: 'Excluded by Local-only Mode (public network address)'
         })
         continue
       }

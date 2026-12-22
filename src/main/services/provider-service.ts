@@ -51,15 +51,21 @@ interface ConfigRow {
 }
 
 const CLOUD_KINDS: ReadonlySet<ProviderKind> = new Set(['openai', 'gemini', 'anthropic', 'openrouter'])
+const SELF_HOSTED_LOCAL_KINDS: ReadonlySet<ProviderKind> = new Set(['ollama', 'lmstudio'])
 
 /**
- * Privacy classification. A provider is "local" only when its traffic stays on this
- * machine or LAN. Cloud vendors, user-flagged endpoints and anything resolving to a
- * public address are "cloud".
+ * Model & privacy locality classification.
+ * - Cloud vendor APIs and user-flagged `treatAsCloud` endpoints are always `'cloud'`.
+ * - Dedicated self-hosted local runtimes (`ollama`, `lmstudio`) and `treatAsLocal` endpoints
+ *   classify as `'local'` even when reached over a personal tunnel (ngrok / Cloudflare / VPN);
+ *   strict network air-gapping (`settings.localOnlyMode`) is still enforced independently at the
+ *   socket/DNS layer via `networkLocality` and `network-policy.ts`.
+ * - Generic custom OpenAI-compatible endpoints default to `'cloud'` on public IPs and `'local'` on loopback/LAN.
  */
 export function computeLocality(kind: ProviderKind, params: Record<string, unknown>, net: NetworkLocality): ProviderLocality {
   if (CLOUD_KINDS.has(kind)) return 'cloud'
   if (params.treatAsCloud === true) return 'cloud'
+  if (SELF_HOSTED_LOCAL_KINDS.has(kind) || params.treatAsLocal === true) return 'local'
   if (net === 'public') return 'cloud'
   return 'local'
 }
@@ -403,6 +409,8 @@ export class ProviderService {
         const ins = this.db.prepare('INSERT INTO provider_models (config_id, model_id, data, fetched_at) VALUES (?, ?, ?, ?)')
         for (const m of models) ins.run(id, m.modelId, JSON.stringify(m), m.fetchedAt)
 
+        let effectiveDefaultModel = r.default_model
+
         // When OpenRouter has freeModelsOnly enabled and no defaultModel (or a paid defaultModel), pick a free model by default
         if (r.kind === 'openrouter' && ctx.config.params.freeModelsOnly === true) {
           const freeChatModels = models.filter(
@@ -414,37 +422,41 @@ export class ProviderService {
                 m.modelId.toLowerCase().endsWith(':free'))
           )
           const currentIsFree =
-            r.default_model !== null && freeChatModels.some((m) => m.modelId === r.default_model)
+            effectiveDefaultModel !== null &&
+            freeChatModels.some((m) => m.modelId === effectiveDefaultModel)
           if (!currentIsFree && freeChatModels.length > 0) {
             const preferredFree =
               freeChatModels.find((m) => m.modelId.toLowerCase() === 'openrouter/free') ??
               freeChatModels[0]!
+            effectiveDefaultModel = preferredFree.modelId
             this.db
               .prepare('UPDATE provider_configs SET default_model = ?, updated_at = ? WHERE id = ?')
-              .run(preferredFree.modelId, Date.now(), id)
+              .run(effectiveDefaultModel, Date.now(), id)
           }
         }
 
         // Auto-select Systran/faster-whisper-small on Speaches / Whisper STT endpoints when default_model is unset
         if (
           r.kind === 'openai-compatible' &&
-          !r.default_model &&
+          !effectiveDefaultModel &&
           models.length > 0 &&
           /speaches|faster-whisper|:8000\b/i.test(`${r.name} ${r.base_url}`)
         ) {
           const preferredWhisper =
             models.find((m) => m.modelId === 'Systran/faster-whisper-small') ?? models[0]!
+          effectiveDefaultModel = preferredWhisper.modelId
           this.db
             .prepare('UPDATE provider_configs SET default_model = ?, updated_at = ? WHERE id = ?')
-            .run(preferredWhisper.modelId, Date.now(), id)
+            .run(effectiveDefaultModel, Date.now(), id)
         }
 
-        if (!r.default_model) {
+        if (!effectiveDefaultModel) {
           const firstChatModel = models.find((m) => m.type === 'chat')
           if (firstChatModel) {
+            effectiveDefaultModel = firstChatModel.modelId
             this.db
               .prepare('UPDATE provider_configs SET default_model = ?, updated_at = ? WHERE id = ?')
-              .run(firstChatModel.modelId, Date.now(), id)
+              .run(effectiveDefaultModel, Date.now(), id)
           }
         }
       })

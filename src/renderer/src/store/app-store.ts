@@ -124,6 +124,20 @@ export interface ActiveAgentStreamState {
   capturedFrame: ScreenFrameDTO | null
 }
 
+export interface QueuedChatMessageItem {
+  id: string
+  content: string
+  attachments: MessageAttachmentInput[]
+  forceWebSearch?: boolean
+  createdAt: number
+}
+
+export interface QueuedAgentPromptItem {
+  id: string
+  prompt: string
+  createdAt: number
+}
+
 interface AppState {
   ready: boolean
   bootError: string | null
@@ -140,6 +154,8 @@ interface AppState {
   conversations: ConversationSummaryDTO[]
   activeConversation: ConversationDetailDTO | null
   activeStreams: Record<string, ActiveStreamState>
+  queuedChatMessages: Record<string, QueuedChatMessageItem[]>
+  cancelledChatStreams: Record<string, boolean>
   routingRules: RoutingRuleDTO[]
   comparisonRuns: ComparisonRunDTO[]
   selectedComparisonRun: ComparisonRunDTO | null
@@ -151,6 +167,8 @@ interface AppState {
   agentRuns: AgentRunSummaryDTO[]
   activeAgentRun: AgentRunDetailDTO | null
   activeAgentStream: ActiveAgentStreamState | null
+  queuedAgentPrompts: Record<string, QueuedAgentPromptItem[]>
+  cancelledAgentRuns: Record<string, boolean>
   pendingAgentApproval: PendingAgentApprovalDTO | null
   pendingCloudEscalation: CloudEscalationPromptDTO | null
   compactingConversationId: string | null
@@ -172,6 +190,7 @@ interface AppState {
     source?: MemorySource
   } | null
   updateStatus: UpdateStatusDTO
+  updateModalOpen: boolean
   toasts: ToastItem[]
 
   setSection: (s: NavSection) => void
@@ -193,7 +212,11 @@ interface AppState {
   reloadMemory: () => Promise<void>
   beginBlankChat: () => void
   setUpdateStatus: (status: UpdateStatusDTO) => void
+  setUpdateModalOpen: (open: boolean) => void
   checkForUpdates: (notify?: boolean) => Promise<UpdateStatusDTO>
+  applyUpdate: () => Promise<UpdateStatusDTO>
+  cancelUpdate: () => Promise<UpdateStatusDTO>
+  relaunchForUpdate: () => Promise<void>
   pushToast: (kind: ToastItem['kind'], message: string) => void
   dismissToast: (id: string) => void
 
@@ -284,6 +307,20 @@ interface AppState {
     params?: GenerationParams
   }) => Promise<void>
   cancelChatStream: (conversationId: string) => Promise<void>
+  enqueueChatMessage: (
+    conversationId: string,
+    item: {
+      content: string
+      attachments: MessageAttachmentInput[]
+      forceWebSearch?: boolean
+    }
+  ) => QueuedChatMessageItem
+  removeQueuedChatMessage: (
+    conversationId: string,
+    queueId: string
+  ) => QueuedChatMessageItem | null
+  clearQueuedChatMessages: (conversationId: string) => void
+  sendQueuedChatMessageNow: (conversationId: string, queueId: string) => Promise<void>
 
   /* Phase 3: Intelligent Router */
   createRoutingRule: (input: RoutingRuleInput) => Promise<RoutingRuleDTO>
@@ -348,6 +385,10 @@ interface AppState {
     liveSpeakOverride?: boolean
   }) => Promise<string | null>
   cancelAgentTurn: () => Promise<void>
+  enqueueAgentPrompt: (runId: string, prompt: string) => QueuedAgentPromptItem
+  removeQueuedAgentPrompt: (runId: string, queueId: string) => QueuedAgentPromptItem | null
+  clearQueuedAgentPrompts: (runId: string) => void
+  sendQueuedAgentPromptNow: (runId: string, queueId: string) => Promise<void>
   resolveAgentApproval: (decision: 'approve-once' | 'approve-session' | 'deny') => Promise<void>
 }
 
@@ -405,6 +446,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   conversations: [],
   activeConversation: null,
   activeStreams: {},
+  queuedChatMessages: {},
+  cancelledChatStreams: {},
   routingRules: [],
   comparisonRuns: [],
   selectedComparisonRun: null,
@@ -416,6 +459,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   agentRuns: [],
   activeAgentRun: null,
   activeAgentStream: null,
+  queuedAgentPrompts: {},
+  cancelledAgentRuns: {},
   pendingAgentApproval: null,
   pendingCloudEscalation: null,
   compactingConversationId: null,
@@ -433,16 +478,30 @@ export const useAppStore = create<AppState>((set, get) => ({
   memoryDraftSeed: null,
   updateStatus: {
     state: 'idle',
-    currentVersion: '0.3.0',
+    installKind: 'packaged',
+    source: null,
+    currentVersion: '0.3.2',
     latestVersion: null,
+    currentCommit: null,
+    latestCommit: null,
+    commitsBehind: 0,
+    commits: [],
     releaseName: null,
     releaseNotes: null,
     releaseUrl: 'https://github.com/Unknownio/Lokos/releases',
     repoUrl: 'https://github.com/Unknownio/Lokos',
     publishedAt: null,
     checkedAt: null,
-    message: null
+    message: null,
+    canAutoInstall: false,
+    installerAsset: null,
+    downloadedInstallerPath: null,
+    progressPercent: null,
+    downloadedBytes: null,
+    totalBytes: null,
+    stageLabel: null
   },
+  updateModalOpen: false,
   toasts: [],
 
   setSection(s) {
@@ -503,6 +562,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ updateStatus: status })
   },
 
+  setUpdateModalOpen(open) {
+    set({ updateModalOpen: open })
+  },
+
   async checkForUpdates(notify = true) {
     const status = await ipcInvoke('updates:check')
     set({ updateStatus: status })
@@ -516,6 +579,31 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
     return status
+  },
+
+  async applyUpdate() {
+    set({ updateModalOpen: true })
+    const status = await ipcInvoke('updates:apply')
+    set({ updateStatus: status })
+    if (status.state === 'ready-to-restart') {
+      get().pushToast('ok', status.message ?? 'Update ready — restart Lokos to finish.')
+    } else if (status.state === 'error' && status.message) {
+      get().pushToast('error', status.message)
+    }
+    return status
+  },
+
+  async cancelUpdate() {
+    const status = await ipcInvoke('updates:cancel')
+    set({ updateStatus: status })
+    return status
+  },
+
+  async relaunchForUpdate() {
+    const res = await ipcInvoke('updates:relaunch')
+    if (!res.ok) {
+      get().pushToast('error', res.message)
+    }
   },
 
   pushToast(kind, message) {
@@ -1122,11 +1210,46 @@ export const useAppStore = create<AppState>((set, get) => ({
         }))
       }
     } finally {
+      const wasCancelled = Boolean(get().cancelledChatStreams[requestId])
+      let dequeued: QueuedChatMessageItem | null = null
       set((st) => {
-        const next = { ...st.activeStreams }
-        delete next[input.conversationId]
-        return { activeStreams: next }
+        const nextStreams = { ...st.activeStreams }
+        delete nextStreams[input.conversationId]
+        const nextCancelled = { ...st.cancelledChatStreams }
+        delete nextCancelled[requestId]
+        if (!wasCancelled) {
+          const list = st.queuedChatMessages[input.conversationId] ?? []
+          if (list.length > 0) {
+            dequeued = list[0]!
+            return {
+              activeStreams: nextStreams,
+              cancelledChatStreams: nextCancelled,
+              queuedChatMessages: {
+                ...st.queuedChatMessages,
+                [input.conversationId]: list.slice(1)
+              }
+            }
+          }
+        }
+        return { activeStreams: nextStreams, cancelledChatStreams: nextCancelled }
       })
+      if (dequeued) {
+        const nextMsg: QueuedChatMessageItem = dequeued
+        queueMicrotask(() => {
+          const st = get()
+          const useCurrentTarget =
+            st.activeConversation?.id === input.conversationId &&
+            Boolean(st.chatTarget.configId && st.chatTarget.modelId.trim())
+          void st.sendChatMessage({
+            conversationId: input.conversationId,
+            configId: useCurrentTarget ? st.chatTarget.configId : input.configId,
+            modelId: useCurrentTarget ? st.chatTarget.modelId.trim() : input.modelId,
+            content: nextMsg.content,
+            attachments: nextMsg.attachments,
+            forceWebSearch: nextMsg.forceWebSearch
+          })
+        })
+      }
     }
   },
 
@@ -1182,11 +1305,42 @@ export const useAppStore = create<AppState>((set, get) => ({
       )
       if (detail) set({ activeConversation: detail })
     } finally {
+      const wasCancelled = Boolean(get().cancelledChatStreams[requestId])
+      let dequeued: QueuedChatMessageItem | null = null
       set((st) => {
-        const next = { ...st.activeStreams }
-        delete next[input.conversationId]
-        return { activeStreams: next }
+        const nextStreams = { ...st.activeStreams }
+        delete nextStreams[input.conversationId]
+        const nextCancelled = { ...st.cancelledChatStreams }
+        delete nextCancelled[requestId]
+        if (!wasCancelled) {
+          const list = st.queuedChatMessages[input.conversationId] ?? []
+          if (list.length > 0) {
+            dequeued = list[0]!
+            return {
+              activeStreams: nextStreams,
+              cancelledChatStreams: nextCancelled,
+              queuedChatMessages: {
+                ...st.queuedChatMessages,
+                [input.conversationId]: list.slice(1)
+              }
+            }
+          }
+        }
+        return { activeStreams: nextStreams, cancelledChatStreams: nextCancelled }
       })
+      if (dequeued) {
+        const nextMsg: QueuedChatMessageItem = dequeued
+        queueMicrotask(() => {
+          void get().sendChatMessage({
+            conversationId: input.conversationId,
+            configId: input.configId,
+            modelId: input.modelId,
+            content: nextMsg.content,
+            attachments: nextMsg.attachments,
+            forceWebSearch: nextMsg.forceWebSearch
+          })
+        })
+      }
     }
   },
 
@@ -1242,19 +1396,124 @@ export const useAppStore = create<AppState>((set, get) => ({
       )
       if (detail) set({ activeConversation: detail })
     } finally {
+      const wasCancelled = Boolean(get().cancelledChatStreams[requestId])
+      let dequeued: QueuedChatMessageItem | null = null
       set((st) => {
-        const next = { ...st.activeStreams }
-        delete next[input.conversationId]
-        return { activeStreams: next }
+        const nextStreams = { ...st.activeStreams }
+        delete nextStreams[input.conversationId]
+        const nextCancelled = { ...st.cancelledChatStreams }
+        delete nextCancelled[requestId]
+        if (!wasCancelled) {
+          const list = st.queuedChatMessages[input.conversationId] ?? []
+          if (list.length > 0) {
+            dequeued = list[0]!
+            return {
+              activeStreams: nextStreams,
+              cancelledChatStreams: nextCancelled,
+              queuedChatMessages: {
+                ...st.queuedChatMessages,
+                [input.conversationId]: list.slice(1)
+              }
+            }
+          }
+        }
+        return { activeStreams: nextStreams, cancelledChatStreams: nextCancelled }
       })
+      if (dequeued) {
+        const nextMsg: QueuedChatMessageItem = dequeued
+        queueMicrotask(() => {
+          void get().sendChatMessage({
+            conversationId: input.conversationId,
+            configId: input.configId,
+            modelId: input.modelId,
+            content: nextMsg.content,
+            attachments: nextMsg.attachments,
+            forceWebSearch: nextMsg.forceWebSearch
+          })
+        })
+      }
     }
   },
 
   async cancelChatStream(conversationId) {
     const active = get().activeStreams[conversationId]
     if (!active) return
+    set((st) => ({
+      cancelledChatStreams: { ...st.cancelledChatStreams, [active.requestId]: true }
+    }))
     getActiveStreamingSpeech(active.requestId)?.cancel()
     await ipcInvoke('chat:cancel', { requestId: active.requestId })
+  },
+
+  enqueueChatMessage(conversationId, item) {
+    const entry: QueuedChatMessageItem = {
+      id: `qchat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      content: item.content,
+      attachments: item.attachments,
+      forceWebSearch: item.forceWebSearch,
+      createdAt: Date.now()
+    }
+    set((st) => ({
+      queuedChatMessages: {
+        ...st.queuedChatMessages,
+        [conversationId]: [...(st.queuedChatMessages[conversationId] ?? []), entry]
+      }
+    }))
+    return entry
+  },
+
+  removeQueuedChatMessage(conversationId, queueId) {
+    let removed: QueuedChatMessageItem | null = null
+    set((st) => {
+      const list = st.queuedChatMessages[conversationId] ?? []
+      const next = list.filter((it) => {
+        if (it.id === queueId) {
+          removed = it
+          return false
+        }
+        return true
+      })
+      return {
+        queuedChatMessages: {
+          ...st.queuedChatMessages,
+          [conversationId]: next
+        }
+      }
+    })
+    return removed
+  },
+
+  clearQueuedChatMessages(conversationId) {
+    set((st) => ({
+      queuedChatMessages: {
+        ...st.queuedChatMessages,
+        [conversationId]: []
+      }
+    }))
+  },
+
+  async sendQueuedChatMessageNow(conversationId, queueId) {
+    const item = get().removeQueuedChatMessage(conversationId, queueId)
+    if (!item) return
+    const active = get().activeStreams[conversationId]
+    if (active) {
+      await get().cancelChatStream(conversationId)
+      for (let i = 0; i < 40; i++) {
+        if (!get().activeStreams[conversationId]) break
+        await new Promise((r) => setTimeout(r, 40))
+      }
+    }
+    const st = get()
+    const cfg = st.chatTarget.configId || active?.configId || 'auto'
+    const mdl = st.chatTarget.modelId.trim() || active?.modelId || 'auto'
+    await st.sendChatMessage({
+      conversationId,
+      configId: cfg,
+      modelId: mdl,
+      content: item.content,
+      attachments: item.attachments,
+      forceWebSearch: item.forceWebSearch
+    })
   },
 
   /* ------------------- Phase 3: Intelligent Router ------------------- */
@@ -1788,11 +2047,35 @@ export const useAppStore = create<AppState>((set, get) => ({
         replaceFromTurnId: input.replaceFromTurnId ?? null
       })
       const agentRuns = await ipcInvoke('agents:runs:list', { agentId })
-      set({
-        activeAgentRun: updatedRun,
-        agentRuns,
-        activeAgentStream: null,
-        pendingAgentApproval: null
+      const wasCancelled = Boolean(get().cancelledAgentRuns[runRequestId])
+      let dequeuedPrompt: QueuedAgentPromptItem | null = null
+      set((st) => {
+        const nextCancelled = { ...st.cancelledAgentRuns }
+        delete nextCancelled[runRequestId]
+        if (!wasCancelled) {
+          const list = st.queuedAgentPrompts[run.id] ?? []
+          if (list.length > 0) {
+            dequeuedPrompt = list[0]!
+            return {
+              activeAgentRun: updatedRun,
+              agentRuns,
+              activeAgentStream: null,
+              pendingAgentApproval: null,
+              cancelledAgentRuns: nextCancelled,
+              queuedAgentPrompts: {
+                ...st.queuedAgentPrompts,
+                [run.id]: list.slice(1)
+              }
+            }
+          }
+        }
+        return {
+          activeAgentRun: updatedRun,
+          agentRuns,
+          activeAgentStream: null,
+          pendingAgentApproval: null,
+          cancelledAgentRuns: nextCancelled
+        }
       })
       void get().reloadActivity()
       const lastAssistant = [...updatedRun.turns]
@@ -1807,15 +2090,33 @@ export const useAppStore = create<AppState>((set, get) => ({
           activeSpeech.finish()
         }
       }
+      if (dequeuedPrompt) {
+        const nextItem: QueuedAgentPromptItem = dequeuedPrompt
+        queueMicrotask(() => {
+          const st = get()
+          if (st.selectedAgentId === agentId && st.activeAgentRun?.id === run.id) {
+            void st.executeAgentTurn({
+              prompt: nextItem.prompt,
+              includeScreenFrame: Boolean(st.activeAgentRun?.screenWatchEnabled),
+              screenSourceId: st.activeAgentRun?.screenSourceId ?? null
+            })
+          }
+        })
+      }
       return lastAssistant?.content ?? null
     } catch (e) {
       get().pushToast('error', (e as Error).message)
       getActiveStreamingSpeech(runRequestId)?.cancel()
       const refreshed = await ipcInvoke('agents:runs:get', { id: run.id }).catch(() => null)
-      set({
-        activeAgentRun: refreshed ?? get().activeAgentRun,
-        activeAgentStream: null,
-        pendingAgentApproval: null
+      set((st) => {
+        const nextCancelled = { ...st.cancelledAgentRuns }
+        delete nextCancelled[runRequestId]
+        return {
+          activeAgentRun: refreshed ?? st.activeAgentRun,
+          activeAgentStream: null,
+          pendingAgentApproval: null,
+          cancelledAgentRuns: nextCancelled
+        }
       })
       return null
     }
@@ -1824,8 +2125,74 @@ export const useAppStore = create<AppState>((set, get) => ({
   async cancelAgentTurn() {
     const cur = get().activeAgentStream
     if (!cur) return
+    set((st) => ({
+      cancelledAgentRuns: { ...st.cancelledAgentRuns, [cur.runRequestId]: true }
+    }))
     getActiveStreamingSpeech(cur.runRequestId)?.cancel()
     await ipcInvoke('agents:cancel', { runRequestId: cur.runRequestId })
+  },
+
+  enqueueAgentPrompt(runId, prompt) {
+    const entry: QueuedAgentPromptItem = {
+      id: `qagent_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      prompt,
+      createdAt: Date.now()
+    }
+    set((st) => ({
+      queuedAgentPrompts: {
+        ...st.queuedAgentPrompts,
+        [runId]: [...(st.queuedAgentPrompts[runId] ?? []), entry]
+      }
+    }))
+    return entry
+  },
+
+  removeQueuedAgentPrompt(runId, queueId) {
+    let removed: QueuedAgentPromptItem | null = null
+    set((st) => {
+      const list = st.queuedAgentPrompts[runId] ?? []
+      const next = list.filter((it) => {
+        if (it.id === queueId) {
+          removed = it
+          return false
+        }
+        return true
+      })
+      return {
+        queuedAgentPrompts: {
+          ...st.queuedAgentPrompts,
+          [runId]: next
+        }
+      }
+    })
+    return removed
+  },
+
+  clearQueuedAgentPrompts(runId) {
+    set((st) => ({
+      queuedAgentPrompts: {
+        ...st.queuedAgentPrompts,
+        [runId]: []
+      }
+    }))
+  },
+
+  async sendQueuedAgentPromptNow(runId, queueId) {
+    const item = get().removeQueuedAgentPrompt(runId, queueId)
+    if (!item) return
+    if (get().activeAgentStream) {
+      await get().cancelAgentTurn()
+      for (let i = 0; i < 40; i++) {
+        if (!get().activeAgentStream) break
+        await new Promise((r) => setTimeout(r, 40))
+      }
+    }
+    const st = get()
+    await st.executeAgentTurn({
+      prompt: item.prompt,
+      includeScreenFrame: Boolean(st.activeAgentRun?.screenWatchEnabled),
+      screenSourceId: st.activeAgentRun?.screenSourceId ?? null
+    })
   },
 
   async resolveAgentApproval(decision) {

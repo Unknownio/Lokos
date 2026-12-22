@@ -11,8 +11,9 @@ import {
   session,
   shell
 } from 'electron'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { openDatabase, schemaVersion } from './db/database'
 import { appVersion, openExternalSafe, registerIpc, sendEvent, type Handlers } from './ipc/router'
@@ -188,7 +189,48 @@ app
   )
   const comparison = new ComparisonService(db, providers, registry, conversations, memory, settings)
   const analytics = new AnalyticsService(db, providers, registry, credentials, settings, http)
-  const updates = new UpdateService(appVersion(), http, settings, createLogger('updates'))
+
+  const resolveGitWorkspaceRoot = (): string | null => {
+    if (app.isPackaged) return null
+    const candidates = [
+      app.getAppPath(),
+      resolve(app.getAppPath(), '..'),
+      resolve(app.getAppPath(), '..', '..'),
+      process.cwd()
+    ]
+    for (const dir of candidates) {
+      if (existsSync(join(dir, '.git')) && existsSync(join(dir, 'package.json'))) {
+        return dir
+      }
+    }
+    return null
+  }
+
+  const updates = new UpdateService(appVersion(), http, settings, createLogger('updates'), {
+    workspaceDir: resolveGitWorkspaceRoot(),
+    isPackaged: app.isPackaged,
+    tempDir: app.getPath('temp'),
+    onRelaunch: async (installerPath) => {
+      if (installerPath && existsSync(installerPath)) {
+        if (process.platform === 'win32' && /\.(exe|msi)$/i.test(installerPath)) {
+          const child = spawn(installerPath, [], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: false
+          })
+          child.unref()
+        } else {
+          await shell.openPath(installerPath)
+        }
+        setTimeout(() => app.quit(), 250)
+        return
+      }
+      setTimeout(() => {
+        app.relaunch()
+        app.exit(0)
+      }, 150)
+    }
+  })
   const voiceTts = new VoiceTtsService(settings, providers, credentials, http)
   const documents = new DocumentService(db, userData, {
     openPath: (targetPath) => shell.openPath(targetPath),
@@ -458,9 +500,12 @@ app
     'comparison:continueInChat': ({ runId, resultId }) =>
       comparison.continueInChat(runId, resultId),
 
-    /* GitHub Release Updates (Unknownio/Lokos) */
+    /* GitHub Release & Git Workspace Updates (Unknownio/Lokos) */
     'updates:status': () => updates.getStatus(),
     'updates:check': () => updates.checkForUpdates(),
+    'updates:apply': () => updates.applyUpdate(),
+    'updates:cancel': () => updates.cancelUpdate(),
+    'updates:relaunch': () => updates.relaunchToApply(),
 
     /* Phase 4: Agents, Workspace Folders, Voice, Screen Watch & Computer Control */
     'agents:tools': () => agentTools.listCatalog(),

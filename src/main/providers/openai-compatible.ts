@@ -43,12 +43,27 @@ export function toOpenAIMessages(messages: ChatMessage[]): unknown[] {
   })
 }
 
+interface OpenAIToolCallChunk {
+  index?: number
+  id?: string
+  type?: string
+  function?: {
+    name?: string
+    arguments?: string | Record<string, unknown>
+  }
+}
+
 interface OpenAIStreamChunk {
   choices?: {
     delta?: {
       content?: string | null
       reasoning_content?: string | null
       reasoning?: string | null
+      tool_calls?: OpenAIToolCallChunk[] | null
+      function_call?: { name?: string; arguments?: string | Record<string, unknown> } | null
+    }
+    message?: {
+      tool_calls?: OpenAIToolCallChunk[] | null
     }
     finish_reason?: string | null
   }[]
@@ -149,6 +164,36 @@ export abstract class OpenAICompatibleAdapter implements ProviderAdapter {
       body: this.buildChatBody(ctx, req)
     })
     let finish: string | null = null
+    const streamedToolCalls = new Map<number, { id: string | null; name: string; arguments: string }>()
+    let fallbackToolIdx = 0
+
+    const recordToolCallChunks = (items: OpenAIToolCallChunk[]) => {
+      for (const tc of items) {
+        if (!tc) continue
+        let idx: number
+        if (typeof tc.index === 'number') {
+          idx = tc.index
+        } else if (tc.id) {
+          const existingAtFallback = streamedToolCalls.get(fallbackToolIdx)
+          if (existingAtFallback && existingAtFallback.id && existingAtFallback.id !== tc.id) {
+            fallbackToolIdx++
+          }
+          idx = fallbackToolIdx
+        } else {
+          idx = fallbackToolIdx
+        }
+        const entry = streamedToolCalls.get(idx) ?? { id: tc.id ?? null, name: '', arguments: '' }
+        if (tc.id && !entry.id) entry.id = tc.id
+        if (tc.function?.name) entry.name += tc.function.name
+        if (typeof tc.function?.arguments === 'string') {
+          entry.arguments += tc.function.arguments
+        } else if (tc.function?.arguments && typeof tc.function.arguments === 'object') {
+          entry.arguments += JSON.stringify(tc.function.arguments)
+        }
+        streamedToolCalls.set(idx, entry)
+      }
+    }
+
     for await (const msg of parseSse(res.chunks())) {
       if (msg.data === '[DONE]') break
       let chunk: OpenAIStreamChunk
@@ -166,6 +211,17 @@ export abstract class OpenAICompatibleAdapter implements ProviderAdapter {
       if (reasoning) yield { type: 'thinking', text: reasoning }
       const text = choice?.delta?.content
       if (text) yield { type: 'delta', text }
+      if (Array.isArray(choice?.delta?.tool_calls) && choice.delta.tool_calls.length > 0) {
+        recordToolCallChunks(choice.delta.tool_calls)
+      } else if (choice?.delta?.function_call) {
+        recordToolCallChunks([{ index: 0, function: choice.delta.function_call }])
+      } else if (
+        streamedToolCalls.size === 0 &&
+        Array.isArray(choice?.message?.tool_calls) &&
+        choice.message.tool_calls.length > 0
+      ) {
+        recordToolCallChunks(choice.message.tool_calls)
+      }
       if (choice?.finish_reason) finish = choice.finish_reason
       if (chunk.usage) {
         yield {
@@ -174,6 +230,28 @@ export abstract class OpenAICompatibleAdapter implements ProviderAdapter {
         }
       }
     }
+
+    if (streamedToolCalls.size > 0) {
+      const ordered = [...streamedToolCalls.entries()].sort((a, b) => a[0] - b[0])
+      for (const [, entry] of ordered) {
+        const cleanName = entry.name.trim()
+        if (!cleanName) continue
+        let parsedArgs: unknown = {}
+        const rawArgs = entry.arguments.trim()
+        if (rawArgs) {
+          try {
+            parsedArgs = JSON.parse(rawArgs)
+          } catch {
+            parsedArgs = rawArgs
+          }
+        }
+        yield {
+          type: 'delta',
+          text: `\n<tool_call>${JSON.stringify({ name: cleanName, arguments: parsedArgs })}</tool_call>`
+        }
+      }
+    }
+
     yield { type: 'done', finishReason: finish }
   }
 }

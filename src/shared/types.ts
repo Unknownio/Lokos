@@ -509,13 +509,40 @@ export type UpdateCheckState =
   | 'checking'
   | 'up-to-date'
   | 'update-available'
+  | 'downloading'
+  | 'installing'
+  | 'ready-to-restart'
   | 'no-releases'
   | 'error'
 
+export type UpdateInstallKind = 'git' | 'packaged'
+export type UpdateChannelSource = 'release' | 'git-branch' | null
+
+export interface UpdateCommitItemDTO {
+  sha: string
+  shortSha: string
+  title: string
+  author: string | null
+  date: string | null
+  url: string
+}
+
+export interface UpdateAssetDTO {
+  name: string
+  downloadUrl: string
+  sizeBytes: number
+}
+
 export interface UpdateStatusDTO {
   state: UpdateCheckState
+  installKind: UpdateInstallKind
+  source: UpdateChannelSource
   currentVersion: string
   latestVersion: string | null
+  currentCommit: string | null
+  latestCommit: string | null
+  commitsBehind: number
+  commits: UpdateCommitItemDTO[]
   releaseName: string | null
   releaseNotes: string | null
   releaseUrl: string
@@ -523,6 +550,13 @@ export interface UpdateStatusDTO {
   publishedAt: string | null
   checkedAt: number | null
   message: string | null
+  canAutoInstall: boolean
+  installerAsset: UpdateAssetDTO | null
+  downloadedInstallerPath: string | null
+  progressPercent: number | null
+  downloadedBytes: number | null
+  totalBytes: number | null
+  stageLabel: string | null
 }
 
 export interface SecurityStatus {
@@ -589,6 +623,7 @@ export interface AgentDTO {
   screenSourceId: string | null
   useFreeFileMap: boolean
   promptCloudEscalation: boolean
+  continueUntilDone: boolean
   createdAt: number
   updatedAt: number
 }
@@ -608,6 +643,7 @@ export interface AgentInput {
   screenSourceId: string | null
   useFreeFileMap?: boolean
   promptCloudEscalation?: boolean
+  continueUntilDone?: boolean
 }
 
 export interface AgentToolTraceDTO {

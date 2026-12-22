@@ -6,13 +6,17 @@ import {
   CheckCircle2,
   Cpu,
   Database,
+  Download,
   ExternalLink,
   FolderOpen,
+  GitBranch,
   Globe,
+  Loader2,
   Palette,
   PlugZap,
   Plus,
   RefreshCw,
+  RotateCw,
   Save,
   Search,
   Settings,
@@ -152,6 +156,9 @@ export function SettingsView() {
   const deleteConversation = useAppStore((s) => s.deleteConversation)
   const updateStatus = useAppStore((s) => s.updateStatus)
   const checkForUpdates = useAppStore((s) => s.checkForUpdates)
+  const applyUpdate = useAppStore((s) => s.applyUpdate)
+  const relaunchForUpdate = useAppStore((s) => s.relaunchForUpdate)
+  const setUpdateModalOpen = useAppStore((s) => s.setUpdateModalOpen)
   const setSection = useAppStore((s) => s.setSection)
   const pushToast = useAppStore((s) => s.pushToast)
 
@@ -443,15 +450,26 @@ export function SettingsView() {
                 <SettingRow
                   title="Application Version & Updates"
                   description={
-                    updateStatus.message
-                      ? `${updateStatus.message}${updateStatus.checkedAt ? ` (checked ${formatRelativeTime(updateStatus.checkedAt)})` : ''}`
-                      : 'Checks official releases from github.com/Unknownio/Lokos.'
+                    updateStatus.stageLabel &&
+                    (updateStatus.state === 'downloading' || updateStatus.state === 'installing')
+                      ? updateStatus.stageLabel
+                      : updateStatus.message
+                        ? `${updateStatus.message}${updateStatus.checkedAt ? ` (checked ${formatRelativeTime(updateStatus.checkedAt)})` : ''}`
+                        : 'Checks GitHub Releases and main branch commits from github.com/Unknownio/Lokos, with 1-click in-app updating.'
                   }
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-[12px] text-[var(--fg-secondary)]">
                       v{appInfo?.version ?? updateStatus.currentVersion}
+                      {updateStatus.currentCommit
+                        ? ` (${updateStatus.currentCommit.slice(0, 7)})`
+                        : ''}
                     </span>
+
+                    <Badge tone="neutral">
+                      <GitBranch className="h-2.75 w-2.75" />
+                      {updateStatus.installKind === 'git' ? 'Git Workspace' : 'Desktop Package'}
+                    </Badge>
 
                     {updateStatus.state === 'up-to-date' && (
                       <Badge tone="ok">
@@ -460,24 +478,77 @@ export function SettingsView() {
                       </Badge>
                     )}
 
-                    {updateStatus.state === 'update-available' && updateStatus.latestVersion && (
+                    {(updateStatus.state === 'downloading' ||
+                      updateStatus.state === 'installing') && (
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => setUpdateModalOpen(true)}
+                      >
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        {updateStatus.state === 'downloading'
+                          ? `Downloading${updateStatus.progressPercent !== null ? ` ${updateStatus.progressPercent}%` : '…'}`
+                          : `Updating${updateStatus.progressPercent !== null ? ` ${updateStatus.progressPercent}%` : '…'}`}
+                      </Button>
+                    )}
+
+                    {updateStatus.state === 'ready-to-restart' && (
                       <Button
                         size="xs"
                         variant="primary"
-                        onClick={() =>
-                          void ipcInvoke('app:openExternal', { url: updateStatus.releaseUrl })
-                        }
+                        onClick={() => void relaunchForUpdate()}
                       >
-                        <ArrowUpCircle className="h-3 w-3" />
-                        Download v{updateStatus.latestVersion}
-                        <ExternalLink className="h-2.75 w-2.75" />
+                        <RotateCw className="h-3 w-3" />
+                        {updateStatus.downloadedInstallerPath
+                          ? 'Install & Quit'
+                          : 'Restart to Apply'}
                       </Button>
+                    )}
+
+                    {updateStatus.state === 'update-available' && (
+                      <>
+                        {updateStatus.canAutoInstall ? (
+                          <Button
+                            size="xs"
+                            variant="primary"
+                            onClick={() => void applyUpdate()}
+                          >
+                            <Download className="h-3 w-3" />
+                            {updateStatus.installKind === 'git'
+                              ? 'Pull & Update Now'
+                              : `Install v${updateStatus.latestVersion ?? ''}`}
+                          </Button>
+                        ) : (
+                          <Button
+                            size="xs"
+                            variant="primary"
+                            onClick={() =>
+                              void ipcInvoke('app:openExternal', { url: updateStatus.releaseUrl })
+                            }
+                          >
+                            <ArrowUpCircle className="h-3 w-3" />
+                            Download v{updateStatus.latestVersion ?? ''}
+                            <ExternalLink className="h-2.75 w-2.75" />
+                          </Button>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => setUpdateModalOpen(true)}
+                        >
+                          Changelog
+                        </Button>
+                      </>
                     )}
 
                     <Button
                       size="xs"
                       variant="secondary"
-                      disabled={updateStatus.state === 'checking'}
+                      disabled={
+                        updateStatus.state === 'checking' ||
+                        updateStatus.state === 'downloading' ||
+                        updateStatus.state === 'installing'
+                      }
                       onClick={() => void checkForUpdates(true)}
                     >
                       <RefreshCw
@@ -492,12 +563,9 @@ export function SettingsView() {
                     <Button
                       size="xs"
                       variant="ghost"
-                      onClick={() =>
-                        void ipcInvoke('app:openExternal', { url: updateStatus.repoUrl })
-                      }
+                      onClick={() => setUpdateModalOpen(true)}
                     >
-                      GitHub
-                      <ExternalLink className="h-2.75 w-2.75" />
+                      Update Center
                     </Button>
                   </div>
                 </SettingRow>

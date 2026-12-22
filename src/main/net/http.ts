@@ -25,6 +25,11 @@ export interface HttpRequest {
   signal?: AbortSignal
   /** Label used in error messages, e.g. "OpenAI". */
   label: string
+  /**
+   * Optional allowlist of exact hostnames permitted as HTTPS/loopback redirect targets
+   * (used exclusively for verified GitHub release asset downloads; every hop still runs `preflight`).
+   */
+  allowRedirectsToHosts?: ReadonlySet<string>
 }
 
 export interface HttpResponse {
@@ -148,25 +153,67 @@ export class HttpClient {
 
     arm()
     let res: Awaited<ReturnType<typeof fetch>>
+    let currentUrl = req.url
     try {
-      const headers: Record<string, string> = { accept: 'application/json', ...req.headers }
-      let body: string | Uint8Array | undefined
-      if (req.rawBody !== undefined) {
-        body = req.rawBody
-      } else if (req.body !== undefined) {
-        headers['content-type'] = 'application/json'
-        body = JSON.stringify(req.body)
+      const maxRedirects = req.allowRedirectsToHosts ? 5 : 0
+      let hops = 0
+      while (true) {
+        const headers: Record<string, string> = { accept: 'application/json', ...req.headers }
+        let body: string | Uint8Array | undefined
+        if (hops === 0) {
+          if (req.rawBody !== undefined) {
+            body = req.rawBody
+          } else if (req.body !== undefined) {
+            headers['content-type'] = 'application/json'
+            body = JSON.stringify(req.body)
+          }
+        }
+        res = await fetch(currentUrl, {
+          method: hops === 0 ? (req.method ?? (body !== undefined ? 'POST' : 'GET')) : 'GET',
+          headers,
+          body,
+          redirect: 'manual',
+          signal: controller.signal,
+          dispatcher: this.agent as unknown as Dispatcher
+        })
+
+        if (
+          res.status >= 300 &&
+          res.status < 400 &&
+          req.allowRedirectsToHosts &&
+          hops < maxRedirects
+        ) {
+          const loc = res.headers.get('location')
+          if (!loc) break
+          const nextUrl = new URL(loc, currentUrl)
+          const nextHost = nextUrl.hostname.toLowerCase()
+          const allowedHost = req.allowRedirectsToHosts.has(nextHost)
+          const safeScheme =
+            nextUrl.protocol === 'https:' ||
+            (nextUrl.protocol === 'http:' && (nextHost === '127.0.0.1' || nextHost === 'localhost'))
+          if (!allowedHost || !safeScheme) {
+            break
+          }
+          await res.body?.cancel().catch(() => undefined)
+          try {
+            addressClass = await this.preflight(nextUrl.toString())
+          } catch (e) {
+            if (e instanceof PolicyError) throw new ProviderError('policy', e.message)
+            throw toProviderError(e)
+          }
+          currentUrl = nextUrl.toString()
+          hops++
+          arm()
+          continue
+        }
+        break
       }
-      res = await fetch(req.url, {
-        method: req.method ?? (body !== undefined ? 'POST' : 'GET'),
-        headers,
-        body,
-        redirect: 'manual',
-        signal: controller.signal,
-        dispatcher: this.agent as unknown as Dispatcher
-      })
     } catch (e) {
       req.signal?.removeEventListener('abort', onUserAbort)
+      if (e instanceof ProviderError) {
+        disarm()
+        throw e
+      }
       throw fail(e)
     }
 

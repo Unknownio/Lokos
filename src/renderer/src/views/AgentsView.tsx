@@ -132,6 +132,7 @@ export function AgentsView() {
   const agentRuns = useAppStore((s) => s.agentRuns)
   const activeAgentRun = useAppStore((s) => s.activeAgentRun)
   const activeAgentStream = useAppStore((s) => s.activeAgentStream)
+  const queuedAgentPrompts = useAppStore((s) => s.queuedAgentPrompts)
   const pendingApproval = useAppStore((s) => s.pendingAgentApproval)
   const pendingCloudEscalation = useAppStore((s) => s.pendingCloudEscalation)
   const compactingAgentRunId = useAppStore((s) => s.compactingAgentRunId)
@@ -151,6 +152,10 @@ export function AgentsView() {
   const dismissCloudEscalation = useAppStore((s) => s.dismissCloudEscalation)
   const executeAgentTurn = useAppStore((s) => s.executeAgentTurn)
   const cancelAgentTurn = useAppStore((s) => s.cancelAgentTurn)
+  const enqueueAgentPrompt = useAppStore((s) => s.enqueueAgentPrompt)
+  const removeQueuedAgentPrompt = useAppStore((s) => s.removeQueuedAgentPrompt)
+  const clearQueuedAgentPrompts = useAppStore((s) => s.clearQueuedAgentPrompts)
+  const sendQueuedAgentPromptNow = useAppStore((s) => s.sendQueuedAgentPromptNow)
   const resolveAgentApproval = useAppStore((s) => s.resolveAgentApproval)
   const setSection = useAppStore((s) => s.setSection)
   const pushToast = useAppStore((s) => s.pushToast)
@@ -162,6 +167,8 @@ export function AgentsView() {
   const sessionFolders = activeAgentRun?.workspaceFolders ?? []
   const sessionScreenWatch = Boolean(activeAgentRun?.screenWatchEnabled)
   const sessionScreenSourceId = activeAgentRun?.screenSourceId ?? null
+  const activeQueueRunId = activeAgentStream?.runId ?? activeAgentRun?.id ?? null
+  const queuedForRun = activeQueueRunId ? queuedAgentPrompts[activeQueueRunId] ?? [] : []
 
   const [promptText, setPromptText] = useState('')
   const [editorModal, setEditorModal] = useState<
@@ -436,7 +443,11 @@ export function AgentsView() {
         promptCloudEscalation:
           patch.promptCloudEscalation !== undefined
             ? patch.promptCloudEscalation
-            : activeAgent.promptCloudEscalation
+            : activeAgent.promptCloudEscalation,
+        continueUntilDone:
+          patch.continueUntilDone !== undefined
+            ? patch.continueUntilDone
+            : activeAgent.continueUntilDone
       })
     },
     [activeAgent, updateAgent]
@@ -447,6 +458,11 @@ export function AgentsView() {
       const clean = textToRun.trim()
       if (!clean || !activeAgent) return
       setPromptText('')
+
+      if (activeAgentStream) {
+        enqueueAgentPrompt(activeAgentStream.runId, clean)
+        return
+      }
 
       const includeScreen = Boolean(sessionScreenWatch)
       await executeAgentTurn({
@@ -463,7 +479,14 @@ export function AgentsView() {
         void beginListening(true)
       }
     },
-    [activeAgent, executeAgentTurn, sessionScreenWatch, sessionScreenSourceId]
+    [
+      activeAgent,
+      activeAgentStream,
+      enqueueAgentPrompt,
+      executeAgentTurn,
+      sessionScreenWatch,
+      sessionScreenSourceId
+    ]
   )
 
   const beginListening = useCallback(
@@ -1048,6 +1071,26 @@ export function AgentsView() {
                     </div>
                   )}
                 </div>
+
+                {/* Autonomous Continue Until Done Toggle */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void patchActiveAgent({
+                      continueUntilDone: !(activeAgent.continueUntilDone !== false)
+                    })
+                  }
+                  title="Continue Until Done: automatically pushes the agent past 'I will analyze...' planning responses so it invokes tools and finishes the task"
+                  className={clsx(
+                    'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] border px-2.5 text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer',
+                    activeAgent.continueUntilDone !== false
+                      ? 'border-[var(--ok)]/50 bg-[var(--ok-soft)] text-[var(--ok)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]'
+                  )}
+                >
+                  <Sparkles className="h-3.25 w-3.25" />
+                  <span>Continue Until Done</span>
+                </button>
 
                 {/* Safety Approval Policy Selector (compact inline width) */}
                 <Select
@@ -1794,7 +1837,7 @@ export function AgentsView() {
                         {activeAgentStream.text && (
                           <MarkdownMessage
                             content={activeAgentStream.text.replace(
-                              /<(?:lokos_)?tool_call>[\s\S]*$/i,
+                              /(?:<(?:lokos_)?tool_call>|<function(?:\s+name=|\s*=)\s*["']?[A-Za-z0-9_.-]+["']?\s*>)[\s\S]*$/i,
                               ''
                             )}
                             streaming
@@ -1865,6 +1908,75 @@ export function AgentsView() {
                   </div>
                 )}
 
+                {/* Queued Agent Prompts Strip (auto-dispatches FIFO when active run finishes) */}
+                {activeQueueRunId && queuedForRun.length > 0 && (
+                  <div className="mb-2 rounded-[9px] border border-[var(--accent)]/35 bg-[var(--accent-soft)]/50 px-3 py-2 text-[11.5px]">
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--fg-primary)]">
+                        Queued Instructions ({queuedForRun.length}) — runs automatically when current step finishes
+                      </span>
+                      {queuedForRun.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => clearQueuedAgentPrompts(activeQueueRunId)}
+                          className="text-[10.5px] font-medium text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+                        >
+                          Clear queue
+                        </button>
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      {queuedForRun.map((q, idx) => (
+                        <div
+                          key={q.id}
+                          className="flex items-center justify-between gap-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.25"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)]">
+                              #{idx + 1}
+                            </span>
+                            <span className="truncate text-[12px] text-[var(--fg-primary)]">
+                              {q.prompt}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void sendQueuedAgentPromptNow(activeQueueRunId, q.id)}
+                              title="Stop current turn and run this instruction immediately"
+                              className="rounded px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                            >
+                              Run Now
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const removed = removeQueuedAgentPrompt(activeQueueRunId, q.id)
+                                if (removed) {
+                                  setPromptText(removed.prompt)
+                                  textareaRef.current?.focus()
+                                }
+                              }}
+                              title="Move back into composer to edit"
+                              className="rounded px-1.5 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeQueuedAgentPrompt(activeQueueRunId, q.id)}
+                              title="Remove from queue"
+                              className="rounded p-0.5 text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+                            >
+                              <X className="h-3.25 w-3.25" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors focus-within:border-[var(--border-focus)]">
                   <textarea
                     ref={textareaRef}
@@ -1878,9 +1990,11 @@ export function AgentsView() {
                       }
                     }}
                     placeholder={
-                      liveHandsFree
-                        ? 'Live Voice is listening — or type a command…'
-                        : `Ask ${activeAgent.name} to edit code, watch your screen, or open/control apps…`
+                      activeAgentStream
+                        ? 'Agent is working — type & press Enter to queue your next instruction…'
+                        : liveHandsFree
+                          ? 'Live Voice is listening — or type a command…'
+                          : `Ask ${activeAgent.name} to edit code, watch your screen, or open/control apps…`
                     }
                     className="block max-h-44 w-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[13.5px] leading-[1.55] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
                   />
@@ -1926,16 +2040,29 @@ export function AgentsView() {
                       </span>
                     </div>
 
-                    <div>
+                    <div className="flex items-center gap-1.5">
                       {activeAgentStream ? (
-                        <Button
-                          size="xs"
-                          variant="danger"
-                          onClick={() => void cancelAgentTurn()}
-                        >
-                          <Square className="h-3 w-3" />
-                          Stop Agent
-                        </Button>
+                        <>
+                          {promptText.trim().length > 0 && (
+                            <Button
+                              size="xs"
+                              variant="primary"
+                              onClick={() => void dispatchPrompt(promptText, false)}
+                              title="Queue instruction to run automatically after current task (Enter)"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Queue
+                            </Button>
+                          )}
+                          <Button
+                            size="xs"
+                            variant="danger"
+                            onClick={() => void cancelAgentTurn()}
+                          >
+                            <Square className="h-3 w-3" />
+                            Stop Agent
+                          </Button>
+                        </>
                       ) : (
                         <Button
                           size="xs"
@@ -2208,7 +2335,8 @@ function AgentEditorModal({
           screenWatchEnabled: agent.screenWatchEnabled,
           screenSourceId: agent.screenSourceId,
           useFreeFileMap: agent.useFreeFileMap,
-          promptCloudEscalation: agent.promptCloudEscalation
+          promptCloudEscalation: agent.promptCloudEscalation,
+          continueUntilDone: agent.continueUntilDone
         }
       : {
           name: 'Custom Coding & Desktop Agent',
@@ -2228,12 +2356,13 @@ function AgentEditorModal({
             'calculator'
           ],
           approvalMode: 'confirm-sensitive',
-          maxSteps: 10,
+          maxSteps: 12,
           voiceAutoSpeak: false,
           screenWatchEnabled: false,
           screenSourceId: null,
           useFreeFileMap: true,
-          promptCloudEscalation: true
+          promptCloudEscalation: true,
+          continueUntilDone: true
         }
   )
   const [confirmDel, setConfirmDel] = useState(false)
@@ -2333,17 +2462,17 @@ function AgentEditorModal({
           </div>
           <div>
             <label className="mb-1 block text-[11.5px] font-medium text-[var(--fg-secondary)]">
-              Max Tool Steps / Turn (1–25)
+              Max Tool Steps / Turn (1–30)
             </label>
             <Input
               type="number"
               min={1}
-              max={25}
+              max={30}
               value={draft.maxSteps}
               onChange={(e) =>
                 setDraft((d) => ({
                   ...d,
-                  maxSteps: Math.min(25, Math.max(1, Number(e.target.value) || 8))
+                  maxSteps: Math.min(30, Math.max(1, Number(e.target.value) || 10))
                 }))
               }
               className="font-mono"
@@ -2382,8 +2511,24 @@ function AgentEditorModal({
           </p>
         </div>
 
-        {/* Token Optimization & Tiered Cloud Escalation Policy */}
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        {/* Autonomous Continuation, Token Optimization & Tiered Cloud Escalation Policy */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <div className="flex items-start justify-between gap-3 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3">
+            <div className="space-y-0.5">
+              <div className="font-medium text-[var(--fg-primary)]">
+                Continue Until Task Is Done
+              </div>
+              <p className="text-[11px] text-[var(--fg-muted)]">
+                Auto-continues when a model stops early on a planning message (&ldquo;I will analyze…&rdquo;) without calling tools or finishing.
+              </p>
+            </div>
+            <Switch
+              checked={draft.continueUntilDone ?? true}
+              onChange={(next) => setDraft((d) => ({ ...d, continueUntilDone: next }))}
+              label="Continue until task is done"
+            />
+          </div>
+
           <div className="flex items-start justify-between gap-3 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3">
             <div className="space-y-0.5">
               <div className="font-medium text-[var(--fg-primary)]">
