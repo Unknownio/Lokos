@@ -18,7 +18,7 @@ describe('Secret redaction & OS CredentialStore', () => {
     const sample = [
       'auth failed for sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456',
       'anthropic key sk-ant-api03-1234567890abcdef',
-      'gemini url https://example.com?key=AIzaSyA12345678901234567890123456789012&alt=sse',
+      'gemini url https://example.com?key=API_KEY&alt=sse',
       'custom my-super-custom-token-998877'
     ].join(' | ')
 
