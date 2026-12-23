@@ -25,6 +25,7 @@ import type {
 import { tx, type Db } from '../db/database'
 import type { HttpClient } from '../net/http'
 import { ProviderError, toProviderError } from '../providers/errors'
+import type { McpService } from './mcp-service'
 import type { MemoryService } from './memory-service'
 import type { ModelRegistryService } from './model-registry-service'
 import type { PromptService } from './prompt-service'
@@ -133,7 +134,8 @@ export class ConversationService {
     private readonly memory: MemoryService,
     private readonly settings: SettingsService,
     private readonly router?: RouterService,
-    private readonly http?: HttpClient
+    private readonly http?: HttpClient,
+    private readonly mcp?: McpService
   ) {}
 
   /* ============================= Folders ============================= */
@@ -582,8 +584,7 @@ export class ConversationService {
   ): string {
     const s = this.settings.get()
     const sections: string[] = [
-      '## Task Completion Protocol',
-      'Continue working until the user\'s task is fully completed. Do not stop after analysis, planning, or describing a proposed fix. When tools or workspace access are available, use them to implement, test, and verify the solution. If a tool or verification step fails, resolve the issue or explain the specific remaining blocker before concluding.'
+      'Respond directly and naturally to the user\'s current message. Keep answers focused on what the user just asked, and never initiate or resume unrelated past tasks or projects unless asked.'
     ]
 
     if (s.globalSystemPromptEnabled && s.globalSystemPrompt.trim()) {
@@ -1006,11 +1007,19 @@ export class ConversationService {
         webSearchContext =
           '[WEB SEARCH NOT RUN: Local-only Mode blocks public internet access. Explain this to the user and answer only from existing knowledge.]'
       } else {
-        if (!this.http) {
-          throw new ProviderError('config', 'Web search is not available in this application session.')
-        }
         const searchStarted = performance.now()
-        webSearchContext = await searchWeb(this.http, searchQuery, undefined, forceWebSearch)
+        // Prefer connected MCP web search server (e.g. Parallel Search MCP) first, falling back to built-in searchWeb
+        const mcpResult = this.mcp
+          ? await this.mcp.searchWebViaMcp(searchQuery, userPrompt).catch(() => null)
+          : null
+        if (mcpResult) {
+          webSearchContext = mcpResult
+        } else {
+          if (!this.http) {
+            throw new ProviderError('config', 'Web search is not available in this application session.')
+          }
+          webSearchContext = await searchWeb(this.http, searchQuery, undefined, forceWebSearch)
+        }
         webSearchLatencyMs = Math.round(performance.now() - searchStarted)
       }
     }

@@ -32,6 +32,7 @@ import {
   Minimize2,
   Monitor,
   MonitorOff,
+  PlugZap,
   Plus,
   Radio,
   RefreshCw,
@@ -201,6 +202,20 @@ export function AgentsView() {
   const [voiceMenuOpen, setVoiceMenuOpen] = useState(false)
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([])
   const [previewingVoice, setPreviewingVoice] = useState(false)
+  const mcpServers = useAppStore((s) => s.mcpServers)
+  const setMcpModalOpen = useAppStore((s) => s.setMcpModalOpen)
+  const connectedMcpToolCount = useMemo(
+    () =>
+      mcpServers.reduce(
+        (acc, srv) =>
+          acc +
+          (srv.enabled && srv.status === 'connected'
+            ? srv.tools.length + (srv.resources.length > 0 ? 1 : 0)
+            : 0),
+        0
+      ),
+    [mcpServers]
+  )
 
   const selectedVoiceId = settings.ttsVoiceId || 'auto'
   const speechRate = settings.ttsRate ?? 1.0
@@ -1115,6 +1130,24 @@ export function AgentsView() {
                 >
                   <Settings2 className="h-3.5 w-3.5" />
                 </IconButton>
+
+                {/* MCP Servers & Documents Bridge Button */}
+                <button
+                  type="button"
+                  onClick={() => setMcpModalOpen(true)}
+                  title="Configure Model Context Protocol (MCP) servers, mcp.json, and Agent Documents access"
+                  className={clsx(
+                    'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] border px-2.5 text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer',
+                    connectedMcpToolCount > 0
+                      ? 'border-[var(--accent)]/55 bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]'
+                  )}
+                >
+                  <PlugZap className="h-3.25 w-3.25" />
+                  <span>
+                    {connectedMcpToolCount > 0 ? `MCP · ${connectedMcpToolCount} tools` : 'MCP'}
+                  </span>
+                </button>
 
                 {activeAgentRun && turns.length >= 3 && (
                   <button
@@ -2353,7 +2386,10 @@ function AgentEditorModal({
             'write_workspace_file',
             'capture_screen',
             'open_application_or_url',
-            'calculator'
+            'calculator',
+            'list_documents',
+            'read_document',
+            'save_document'
           ],
           approvalMode: 'confirm-sensitive',
           maxSteps: 12,

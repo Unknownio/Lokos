@@ -21,6 +21,8 @@ import type {
   ConversationSummaryDTO,
   ConversationUpdatePatch,
   GenerationParams,
+  McpServerDTO,
+  McpServerInput,
   MemoryCategory,
   MemoryItemDTO,
   MemoryItemInput,
@@ -162,6 +164,8 @@ interface AppState {
   selectedComparisonRun: ComparisonRunDTO | null
   activeComparison: ActiveComparisonState | null
   agentTools: AgentToolDescriptor[]
+  mcpServers: McpServerDTO[]
+  mcpModalOpen: boolean
   ttsVoices: TtsVoiceDTO[]
   agents: AgentDTO[]
   selectedAgentId: string | null
@@ -211,6 +215,14 @@ interface AppState {
   ) => void
   closeMemoryModal: () => void
   reloadMemory: () => Promise<void>
+  setMcpModalOpen: (open: boolean) => void
+  setMcpServers: (servers: McpServerDTO[]) => void
+  reloadMcpServers: () => Promise<void>
+  createMcpServer: (input: McpServerInput) => Promise<McpServerDTO>
+  updateMcpServer: (id: string, input: McpServerInput) => Promise<McpServerDTO>
+  deleteMcpServer: (id: string) => Promise<void>
+  reconnectMcpServer: (id: string) => Promise<McpServerDTO>
+  saveMcpJson: (json: string) => Promise<McpServerDTO[]>
   beginBlankChat: () => void
   setUpdateStatus: (status: UpdateStatusDTO) => void
   setUpdateModalOpen: (open: boolean) => void
@@ -455,6 +467,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedComparisonRun: null,
   activeComparison: null,
   agentTools: [],
+  mcpServers: [],
+  mcpModalOpen: false,
   ttsVoices: [],
   agents: [],
   selectedAgentId: null,
@@ -555,6 +569,71 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ memoryItems })
   },
 
+  setMcpModalOpen(open) {
+    set({ mcpModalOpen: open })
+  },
+
+  setMcpServers(mcpServers) {
+    set({ mcpServers })
+  },
+
+  async reloadMcpServers() {
+    try {
+      const mcpServers = await ipcInvoke('mcp:list')
+      set({ mcpServers })
+    } catch {
+      // non-fatal
+    }
+  },
+
+  async createMcpServer(input) {
+    const created = await ipcInvoke('mcp:create', input)
+    const mcpServers = await ipcInvoke('mcp:list')
+    set({ mcpServers })
+    get().pushToast(
+      created.status === 'error' ? 'error' : 'ok',
+      created.status === 'error'
+        ? `MCP "${created.name}" error: ${created.statusMessage ?? 'connection failed'}`
+        : `Connected MCP server "${created.name}" (${created.tools.length} tools)`
+    )
+    return created
+  },
+
+  async updateMcpServer(id, input) {
+    const updated = await ipcInvoke('mcp:update', { id, input })
+    const mcpServers = await ipcInvoke('mcp:list')
+    set({ mcpServers })
+    return updated
+  },
+
+  async deleteMcpServer(id) {
+    await ipcInvoke('mcp:delete', { id })
+    const mcpServers = await ipcInvoke('mcp:list')
+    set({ mcpServers })
+    get().pushToast('info', 'Removed MCP server')
+  },
+
+  async reconnectMcpServer(id) {
+    const srv = await ipcInvoke('mcp:reconnect', { id })
+    const mcpServers = await ipcInvoke('mcp:list')
+    set({ mcpServers })
+    get().pushToast(
+      srv.status === 'connected' ? 'ok' : 'error',
+      srv.status === 'connected'
+        ? `Reconnected "${srv.name}" (${srv.tools.length} tools)`
+        : `MCP "${srv.name}": ${srv.statusMessage ?? srv.status}`
+    )
+    return srv
+  },
+
+  async saveMcpJson(json) {
+    const mcpServers = await ipcInvoke('mcp:saveJson', { json })
+    set({ mcpServers })
+    const connected = mcpServers.filter((s) => s.status === 'connected').length
+    get().pushToast('ok', `Saved mcp.json (${connected}/${mcpServers.length} server(s) connected)`)
+    return mcpServers
+  },
+
   beginBlankChat() {
     window.location.hash = 'chat'
     set({ activeConversation: null, section: 'chat' })
@@ -636,7 +715,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         updateStatus,
         agentTools,
         agents,
-        ttsVoices
+        ttsVoices,
+        mcpServers
       ] = await Promise.all([
         ipcInvoke('app:info'),
         ipcInvoke('app:securityStatus'),
@@ -653,7 +733,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         ipcInvoke('updates:status'),
         ipcInvoke('agents:tools'),
         ipcInvoke('agents:list'),
-        ipcInvoke('voice:voices')
+        ipcInvoke('voice:voices'),
+        ipcInvoke('mcp:list')
       ])
       applyAppearanceToDom(settings.theme, settings.fontSize)
       const cachedEntries = await Promise.all(
@@ -724,6 +805,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         comparisonRuns,
         selectedComparisonRun: comparisonRuns[0] ?? null,
         agentTools,
+        mcpServers,
         ttsVoices,
         agents,
         selectedAgentId: initialAgentId,

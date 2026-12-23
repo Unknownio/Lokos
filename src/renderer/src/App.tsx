@@ -22,6 +22,7 @@ export function App() {
   const handleAgentStream = useAppStore((s) => s.handleAgentStream)
   const setUpdateStatus = useAppStore((s) => s.setUpdateStatus)
   const reloadMemory = useAppStore((s) => s.reloadMemory)
+  const setMcpServers = useAppStore((s) => s.setMcpServers)
   const pushToast = useAppStore((s) => s.pushToast)
 
   useEffect(() => {
@@ -48,6 +49,9 @@ export function App() {
     const offMemory = ipcOn('memory:changed', () => {
       void reloadMemory()
     })
+    const offMcp = ipcOn('mcp:changed', (servers) => {
+      setMcpServers(servers)
+    })
     return () => {
       offChat()
       offCompare()
@@ -55,8 +59,17 @@ export function App() {
       offAgents()
       offEmergency()
       offMemory()
+      offMcp()
     }
-  }, [handleStreamEvent, handleComparisonStream, handleAgentStream, setUpdateStatus, reloadMemory, pushToast])
+  }, [
+    handleStreamEvent,
+    handleComparisonStream,
+    handleAgentStream,
+    setUpdateStatus,
+    reloadMemory,
+    setMcpServers,
+    pushToast
+  ])
 
   if (!ready) {
     return (

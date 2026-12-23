@@ -480,5 +480,63 @@ export const MIGRATIONS: Migration[] = [
     sql: `
       ALTER TABLE agents ADD COLUMN continue_until_done INTEGER NOT NULL DEFAULT 1;
     `
+  },
+  {
+    version: 13,
+    name: 'phase6_mcp_servers_and_agent_documents_access',
+    sql: `
+      CREATE TABLE mcp_servers (
+        id         TEXT PRIMARY KEY,
+        name       TEXT NOT NULL,
+        transport  TEXT NOT NULL DEFAULT 'stdio',
+        command    TEXT NOT NULL DEFAULT '',
+        args       TEXT NOT NULL DEFAULT '[]',
+        env        TEXT NOT NULL DEFAULT '{}',
+        url        TEXT NOT NULL DEFAULT '',
+        headers    TEXT NOT NULL DEFAULT '{}',
+        enabled    INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      UPDATE memory_items
+      SET pinned = 0
+      WHERE source = 'agent' AND category = 'project';
+
+      UPDATE agents
+      SET enabled_tools = REPLACE(
+        enabled_tools,
+        ']',
+        ',"list_documents","read_document","save_document"]'
+      )
+      WHERE enabled_tools != '[]'
+        AND enabled_tools NOT LIKE '%"list_documents"%';
+    `
+  },
+  {
+    version: 14,
+    name: 'phase6_default_parallel_search_mcp',
+    sql: `
+      INSERT INTO mcp_servers (
+        id, name, transport, command, args, env, url, headers, enabled, created_at, updated_at
+      )
+      SELECT
+        '3f6c8d52-91b4-4a2e-8e77-50a11e7d9f01',
+        'Parallel Search MCP',
+        'http',
+        '',
+        '[]',
+        '{}',
+        'https://search.parallel.ai/mcp',
+        '{}',
+        1,
+        1735000000000,
+        1735000000000
+      WHERE NOT EXISTS (
+        SELECT 1 FROM mcp_servers
+        WHERE LOWER(TRIM(url)) = 'https://search.parallel.ai/mcp'
+           OR LOWER(TRIM(name)) = 'parallel search mcp'
+      );
+    `
   }
 ]

@@ -32,6 +32,7 @@ import { AnalyticsService } from './services/analytics-service'
 import { ComparisonService } from './services/comparison-service'
 import { ConversationService } from './services/conversation-service'
 import { DocumentService } from './services/document-service'
+import { McpService } from './services/mcp-service'
 import { MemoryService } from './services/memory-service'
 import { ModelRegistryService } from './services/model-registry-service'
 import { PromptService } from './services/prompt-service'
@@ -197,6 +198,7 @@ if (gotSingleInstanceLock) {
   const prompts = new PromptService(db)
   const memory = new MemoryService(db)
   const router = new RouterService(db, providers, registry, settings, activity)
+  const mcp = new McpService(db, http, settings, createLogger('mcp'))
   const conversations = new ConversationService(
     db,
     providers,
@@ -205,7 +207,8 @@ if (gotSingleInstanceLock) {
     memory,
     settings,
     router,
-    http
+    http,
+    mcp
   )
   const comparison = new ComparisonService(db, providers, registry, conversations, memory, settings)
   const analytics = new AnalyticsService(db, providers, registry, credentials, settings, http)
@@ -321,7 +324,7 @@ if (gotSingleInstanceLock) {
     writeClipboard: (text) => clipboard.writeText(text)
   }
 
-  const agentTools = new AgentToolsService(http, desktopBridge, memory)
+  const agentTools = new AgentToolsService(http, desktopBridge, memory, documents)
   const agents = new AgentService(
     db,
     providers,
@@ -334,7 +337,9 @@ if (gotSingleInstanceLock) {
     desktopBridge,
     credentials,
     http,
-    userData
+    userData,
+    documents,
+    mcp
   )
 
   try {
@@ -358,6 +363,12 @@ if (gotSingleInstanceLock) {
   memory.onChange(() => {
     for (const win of BrowserWindow.getAllWindows()) {
       sendEvent(win.webContents, 'memory:changed', undefined)
+    }
+  })
+
+  mcp.onChange((servers) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      sendEvent(win.webContents, 'mcp:changed', servers)
     }
   })
 
@@ -589,11 +600,21 @@ if (gotSingleInstanceLock) {
     'documents:upload': (input) => documents.upload(input),
     'documents:saveContent': (input) => documents.saveContent(input),
     'documents:delete': ({ id }) => documents.deleteLibraryDocument(id),
-    'documents:openOnComputer': (input) => documents.openOnComputer(input)
+    'documents:openOnComputer': (input) => documents.openOnComputer(input),
+
+    /* Model Context Protocol (MCP) Client Servers */
+    'mcp:list': () => mcp.list(),
+    'mcp:create': (input) => mcp.create(input),
+    'mcp:update': ({ id, input }) => mcp.update(id, input),
+    'mcp:delete': ({ id }) => mcp.delete(id),
+    'mcp:reconnect': ({ id }) => mcp.reconnect(id),
+    'mcp:getJson': () => mcp.getMcpJsonConfig(),
+    'mcp:saveJson': ({ json }) => mcp.saveMcpJsonConfig(json)
   }
   registerIpc(handlers, isTrustedUrl, createLogger('ipc'))
 
   mainWindow = createWindow()
+  void mcp.connectAllEnabled()
   if (process.env.LOKOS_SMOKE_SCREENSHOT) {
     runSmokeScreenshot(mainWindow, process.env.LOKOS_SMOKE_SCREENSHOT)
   } else {
@@ -619,6 +640,7 @@ if (gotSingleInstanceLock) {
       }
       agents.cancelAllActiveRuns()
       providers.cancelAll()
+      mcp.closeAll()
       try {
         db.close()
       } catch {

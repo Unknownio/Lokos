@@ -70,6 +70,17 @@ const STOP_WORDS = new Set([
   'using'
 ])
 
+function isTrivialPingOrGreeting(text: string): boolean {
+  return /^\s*(?:ping|pong|test|testing|hello|hi|hey|yo|sup|ok|okay)[!?.]*\s*$/i.test(text)
+}
+
+function isAgentProjectPathMemory(m: MemoryItemDTO): boolean {
+  if (m.source === 'agent' && m.category === 'project') return true
+  if (m.category === 'project' && /[A-Za-z]:\\|\/Users\/|\/home\/|\bindex\.html\b/i.test(m.content)) {
+    return true
+  }
+  return false
+}
 function tokenizeForSearch(text: string): string[] {
   return text
     .toLowerCase()
@@ -336,26 +347,29 @@ export class MemoryService {
     const enabled = this.listEnabled()
     if (enabled.length === 0) return { block: '', items: [] }
 
-    const pinnedItems = enabled.filter((m) => m.pinned)
-    const unpinnedItems = enabled.filter((m) => !m.pinned)
-
-    let selectedUnpinned: MemoryItemDTO[] = []
-    if (unpinnedItems.length > 0) {
-      const q = queryText.trim()
-      const tokens = tokenizeForSearch(q)
-      const scored = unpinnedItems
-        .map((item) => ({ item, score: this.scoreItem(item, q, tokens) }))
-        .sort((a, b) => b.score - a.score || b.item.updatedAt - a.item.updatedAt)
-
-      const matched = scored.filter((s) => s.score > 0).map((s) => s.item)
-      if (matched.length > 0) {
-        selectedUnpinned = matched.slice(0, maxContextualItems)
-      } else if (enabled.length <= maxContextualItems) {
-        selectedUnpinned = unpinnedItems.slice(0, maxContextualItems)
-      }
+    const q = queryText.trim()
+    // Never inject background project/fact memories into a bare connectivity check ("ping", "test", "hi")
+    if (q && isTrivialPingOrGreeting(q)) {
+      return { block: '', items: [] }
     }
 
-    const combined = [...pinnedItems, ...selectedUnpinned]
+    const tokens = tokenizeForSearch(q)
+    // Agent/workspace-specific project memories are treated as contextual even if previously auto-pinned,
+    // so an Agent coding session (e.g. C:\Users\...\newyear\index.html) never hijacks unrelated normal chats.
+    const corePinnedItems = enabled.filter((m) => m.pinned && !isAgentProjectPathMemory(m))
+    const contextualPool = enabled.filter((m) => !m.pinned || isAgentProjectPathMemory(m))
+
+    let selectedContextual: MemoryItemDTO[] = []
+    if (contextualPool.length > 0 && q) {
+      const scored = contextualPool
+        .map((item) => ({ item, score: this.scoreItem(item, q, tokens) }))
+        .filter((s) => s.score > 0)
+        .sort((a, b) => b.score - a.score || b.item.updatedAt - a.item.updatedAt)
+
+      selectedContextual = scored.slice(0, maxContextualItems).map((s) => s.item)
+    }
+
+    const combined = [...corePinnedItems, ...selectedContextual]
     const lines = combined.map((m) => {
       const tagSuffix = m.tags.length > 0 ? ` [tags: ${m.tags.join(', ')}]` : ''
       return `- [${m.category}] ${m.key}: ${m.content}${tagSuffix}`
@@ -372,13 +386,13 @@ export class MemoryService {
     if (combined.length === 0 && !checkHint) return { block: '', items: [] }
 
     const block = [
-      '## Automatic Background Memory (Saved Across Models)',
+      '## Automatic Background Memory (Passive Reference Only)',
       ...(lines.length > 0
         ? [
-            'Use these saved details naturally when relevant:',
+            'These saved notes describe past conversations or user preferences. ONLY use a note if it is directly relevant to what the user is asking right now — NEVER start or resume a past project/task on your own when the user sends an unrelated message:',
             ...lines
           ]
-        : ['No core memories matched directly yet.']),
+        : ['No core memories matched this message directly.']),
       ...(checkHint ? [checkHint] : [])
     ].join('\n')
 
@@ -555,7 +569,14 @@ export class MemoryService {
           const tags = Array.isArray(op.tags)
             ? op.tags.map((t) => String(t).trim()).filter(Boolean)
             : []
-          const pinned = typeof op.pinned === 'boolean' ? op.pinned : true
+          // Project-specific tasks (especially from Agent coding sessions) stay contextual (pinned = false)
+          // so they only activate when relevant keywords match rather than hijacking unrelated chats.
+          const pinned =
+            category === 'project'
+              ? false
+              : typeof op.pinned === 'boolean'
+                ? op.pinned
+                : false
 
           this.upsertByKey({
             key,

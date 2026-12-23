@@ -323,4 +323,99 @@ describe('Automatic Background Cross-Model Memory & Mid-Turn <memory_check> Cont
 
     db.close()
   })
+
+  it('never leaks Agent workspace project memories (e.g. newyear\\index.html) into "ping" or unrelated normal chats', async () => {
+    const db = openDatabase(':memory:')
+    const settings = new SettingsService(db)
+    const creds = new CredentialStore(db, testCipher)
+    const http = new HttpClient(() => settings.get())
+    const activity = new ActivityService(db)
+    const providers = new ProviderService(db, creds, http, activity, createLogger('mem-ping-test'))
+    const registry = new ModelRegistryService(db, providers)
+    const prompts = new PromptService(db)
+    const memory = new MemoryService(db)
+    const router = new RouterService(db, providers, registry, settings, activity)
+    const conversations = new ConversationService(
+      db,
+      providers,
+      registry,
+      prompts,
+      memory,
+      settings,
+      router
+    )
+
+    // Reproduce exact scenario from lokos.db: an Agent coding session saved a pinned project memory
+    memory.create({
+      key: 'website_project',
+      content:
+        'Working in C:\\Users\\Luni\\Downloads\\newyear; previously analyzed index.html for Christmas tree rendering improvements using canvas-based fixes.',
+      category: 'project',
+      source: 'agent',
+      tags: ['newyear', 'canvas'],
+      pinned: true,
+      enabled: true
+    })
+    memory.create({
+      key: 'User Name',
+      content: 'User name is Luni.',
+      category: 'fact',
+      source: 'chat',
+      pinned: true,
+      enabled: true
+    })
+
+    // 1. Bare "ping" connectivity test skips memory injection completely
+    const pingCtx = memory.buildMemoryContextForPrompt('ping')
+    expect(pingCtx.block).toBe('')
+    expect(pingCtx.items).toHaveLength(0)
+
+    // 2. Unrelated normal chat question includes core user fact ("Luni") but NOT the Agent newyear project path
+    const unrelatedCtx = memory.buildMemoryContextForPrompt('Explain how TCP three-way handshake works.')
+    expect(unrelatedCtx.block).toContain('User name is Luni.')
+    expect(unrelatedCtx.block).not.toContain('newyear')
+    expect(unrelatedCtx.block).not.toContain('Christmas tree')
+
+    // 3. When user explicitly asks about the New Year website, contextual scoring pulls it in
+    const relevantCtx = memory.buildMemoryContextForPrompt('What did we fix in the newyear Christmas tree?')
+    expect(relevantCtx.block).toContain('newyear')
+    expect(relevantCtx.block).toContain('Christmas tree')
+
+    // 4. End-to-end ConversationService.send("ping") sends no Agent project instructions in system prompt
+    const localProv = providers.create({
+      kind: 'lmstudio',
+      name: 'Local Test',
+      baseUrl: `${origin}/local/v1`,
+      enabled: true,
+      timeoutMs: 10_000,
+      defaultModel: 'qwen-local-7b',
+      params: {},
+      apiKey: null
+    })
+    await providers.refreshModels(localProv.id)
+    localPayloads.length = 0
+
+    const conv = conversations.createConversation({
+      configId: localProv.id,
+      modelId: 'qwen-local-7b'
+    })
+    await conversations.send(
+      {
+        requestId: 'turn_ping_clean_1',
+        conversationId: conv.id,
+        configId: localProv.id,
+        modelId: 'qwen-local-7b',
+        content: 'ping',
+        attachments: []
+      },
+      () => {}
+    )
+
+    const chatPayload = localPayloads[0]
+    const sysPrompt = JSON.stringify(chatPayload.messages[0])
+    expect(sysPrompt).not.toContain('newyear')
+    expect(sysPrompt).not.toContain('Continue working until the user')
+
+    db.close()
+  })
 })

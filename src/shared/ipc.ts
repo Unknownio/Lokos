@@ -12,6 +12,8 @@ import type {
   ConversationSummaryDTO,
   ConversationUpdatePatch,
   GenerationParams,
+  McpServerDTO,
+  McpServerInput,
   MemoryItemDTO,
   MemoryItemInput,
   MessageAttachmentInput,
@@ -338,6 +340,15 @@ export interface IpcInvokeMap {
     req: { id: string; revealInFolder?: boolean }
     res: { ok: boolean; message: string }
   }
+
+  /* Model Context Protocol (MCP) Client Servers */
+  'mcp:list': { req: void; res: McpServerDTO[] }
+  'mcp:create': { req: McpServerInput; res: McpServerDTO }
+  'mcp:update': { req: { id: string; input: McpServerInput }; res: McpServerDTO }
+  'mcp:delete': { req: { id: string }; res: void }
+  'mcp:reconnect': { req: { id: string }; res: McpServerDTO }
+  'mcp:getJson': { req: void; res: string }
+  'mcp:saveJson': { req: { json: string }; res: McpServerDTO[] }
 }
 
 export type IpcChannel = keyof IpcInvokeMap
@@ -366,6 +377,7 @@ export interface IpcEventMap {
   'providers:changed': void
   'memory:changed': void
   'updates:changed': UpdateStatusDTO
+  'mcp:changed': McpServerDTO[]
   'agents:stream': AgentStreamPayload
   'agents:emergencyStopped': { count: number }
   'agents:fileMapProgress': {
@@ -482,7 +494,14 @@ export const IPC_CHANNELS: IpcChannel[] = [
   'documents:upload',
   'documents:saveContent',
   'documents:delete',
-  'documents:openOnComputer'
+  'documents:openOnComputer',
+  'mcp:list',
+  'mcp:create',
+  'mcp:update',
+  'mcp:delete',
+  'mcp:reconnect',
+  'mcp:getJson',
+  'mcp:saveJson'
 ]
 
 export const IPC_EVENTS: IpcEventName[] = [
@@ -493,6 +512,7 @@ export const IPC_EVENTS: IpcEventName[] = [
   'providers:changed',
   'memory:changed',
   'updates:changed',
+  'mcp:changed',
   'agents:stream',
   'agents:emergencyStopped',
   'agents:fileMapProgress'

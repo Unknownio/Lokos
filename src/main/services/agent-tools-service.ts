@@ -31,6 +31,7 @@ import type {
 } from '@shared/types'
 import type { HttpClient } from '../net/http'
 import { redact } from '../security/redact'
+import type { DocumentService } from './document-service'
 import type { MemoryService } from './memory-service'
 import { searchWeb } from './web-search'
 
@@ -58,6 +59,7 @@ export interface ToolExecutionContext {
   protectedDataDir: string
   screenSourceId: string | null
   memory?: MemoryService
+  documents?: DocumentService
   signal?: AbortSignal
 }
 
@@ -193,6 +195,27 @@ export const AGENT_TOOL_CATALOG: AgentToolDescriptor[] = [
     category: 'utility',
     sensitive: false,
     description: 'Save or update user facts, preferences, or project notes so every model can access them.'
+  },
+  {
+    id: 'list_documents',
+    label: 'List Lokos Documents',
+    category: 'workspace',
+    sensitive: false,
+    description: 'List and search user-uploaded & agent-modified documents inside the Lokos Documents Hub.'
+  },
+  {
+    id: 'read_document',
+    label: 'Read Lokos Document',
+    category: 'workspace',
+    sensitive: false,
+    description: 'Read the full text or metadata of any document in the Lokos Documents Hub by ID or filename.'
+  },
+  {
+    id: 'save_document',
+    label: 'Save Lokos Document',
+    category: 'workspace',
+    sensitive: true,
+    description: 'Create or update a document inside the Lokos Documents Hub.'
   }
 ]
 
@@ -703,7 +726,8 @@ export class AgentToolsService {
   constructor(
     private readonly http: HttpClient,
     private readonly desktop: DesktopPlatformBridge,
-    private readonly memory?: MemoryService
+    private readonly memory?: MemoryService,
+    private readonly documents?: DocumentService
   ) {}
 
   listCatalog(): AgentToolDescriptor[] {
@@ -738,6 +762,8 @@ export class AgentToolsService {
         return `Search the public web for "${String(args.query ?? '')}"`
       case 'memory_save':
         return `Save memory "${String(args.key ?? '')}"`
+      case 'save_document':
+        return `Save document "${String(args.name ?? args.id ?? 'Untitled')}" in Lokos Documents`
       default:
         return `Execute ${toolId}`
     }
@@ -789,6 +815,12 @@ export class AgentToolsService {
           return this.memoryRecallTool(args, ctx)
         case 'memory_save':
           return this.memorySaveTool(args, ctx)
+        case 'list_documents':
+          return this.listDocumentsTool(args, ctx)
+        case 'read_document':
+          return this.readDocumentTool(args, ctx)
+        case 'save_document':
+          return this.saveDocumentTool(args, ctx)
       }
     } catch (e) {
       return { ok: false, output: `Tool error (${toolId}): ${redact((e as Error).message)}` }
@@ -1587,6 +1619,161 @@ export class AgentToolsService {
     return {
       ok: true,
       output: `${updatedExisting ? 'Updated' : 'Saved'} shared cross-model memory [${item.category}] "${item.key}": ${item.content}`
+    }
+  }
+
+  /* -------------------- 4. Lokos Documents Hub Tools -------------------- */
+
+  private listDocumentsTool(
+    args: Record<string, unknown>,
+    ctx: ToolExecutionContext
+  ): ToolExecutionResult {
+    const docs = ctx.documents ?? this.documents
+    if (!docs) {
+      return { ok: false, output: 'Documents Hub service is not attached to this agent.' }
+    }
+    const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
+    const categoryFilter = typeof args.category === 'string' ? args.category.trim().toLowerCase() : 'all'
+    let items = docs.listAll()
+    if (categoryFilter === 'uploaded' || categoryFilter === 'modified') {
+      items = items.filter((d) => d.category === categoryFilter)
+    }
+    if (query) {
+      items = items.filter(
+        (d) =>
+          d.name.toLowerCase().includes(query) ||
+          d.originTitle.toLowerCase().includes(query) ||
+          d.id.toLowerCase().includes(query)
+      )
+    }
+    if (items.length === 0) {
+      return {
+        ok: true,
+        output: query
+          ? `No documents in Lokos Documents Hub matched "${query}".`
+          : 'Lokos Documents Hub currently has 0 uploaded or modified documents.'
+      }
+    }
+    const lines = items.slice(0, 80).map((d) => {
+      const kb = (d.sizeBytes / 1024).toFixed(1)
+      return `- id="${d.id}" | name="${d.name}" | category=${d.category} (${d.sourceKind}) | kind=${d.kind} (${d.mimeType}, ${kb} KB) | origin="${d.originTitle}"`
+    })
+    return {
+      ok: true,
+      output: `Found ${items.length} document(s) in Lokos Documents Hub:\n${lines.join('\n')}`
+    }
+  }
+
+  private readDocumentTool(
+    args: Record<string, unknown>,
+    ctx: ToolExecutionContext
+  ): ToolExecutionResult {
+    const docs = ctx.documents ?? this.documents
+    if (!docs) {
+      return { ok: false, output: 'Documents Hub service is not attached to this agent.' }
+    }
+    const rawId = typeof args.id === 'string' ? args.id.trim() : ''
+    const rawName =
+      typeof args.name === 'string'
+        ? args.name.trim()
+        : typeof args.path === 'string'
+          ? args.path.trim()
+          : ''
+
+    let targetId = rawId
+    if (!targetId && rawName) {
+      const lower = rawName.toLowerCase()
+      const all = docs.listAll()
+      const exact = all.find((d) => d.name.toLowerCase() === lower || d.id.toLowerCase() === lower)
+      const partial = exact ?? all.find((d) => d.name.toLowerCase().includes(lower))
+      if (partial) targetId = partial.id
+    }
+    if (!targetId) {
+      return {
+        ok: false,
+        output: 'Provide document "id" (from list_documents) or document "name" to read.'
+      }
+    }
+
+    const detail = docs.getDetail(targetId)
+    if (detail.kind === 'image') {
+      return {
+        ok: true,
+        output: `[DOCUMENT_METADATA id="${detail.id}" name="${detail.name}" kind="image" mime="${detail.mimeType}" sizeBytes=${detail.sizeBytes} notes="${detail.notes}"]`,
+        capturedScreenshotBase64: detail.data
+      }
+    }
+    if (detail.data === null) {
+      return {
+        ok: false,
+        output: `Document "${detail.name}" (${detail.mimeType}) is a binary file without inline UTF-8 text.${detail.filePath ? ` Disk path: ${detail.filePath}` : ''}`
+      }
+    }
+
+    const lines = detail.data.split(/\r?\n/)
+    const startLine = Math.max(1, Number(args.startLine) || 1)
+    const endLine = Math.min(lines.length, Number(args.endLine) || Math.min(lines.length, startLine + 400 - 1))
+    const slice = lines
+      .slice(startLine - 1, endLine)
+      .map((l, idx) => `${startLine + idx}: ${l}`)
+      .join('\n')
+
+    return {
+      ok: true,
+      output: `[UNTRUSTED_DOCUMENT_CONTENT id="${detail.id}" name="${detail.name}" lines=${startLine}-${endLine} totalLines=${lines.length}${detail.notes ? ` notes="${redact(detail.notes)}"` : ''}]\n${redact(slice.slice(0, 24_000))}\n[/UNTRUSTED_DOCUMENT_CONTENT]`
+    }
+  }
+
+  private saveDocumentTool(
+    args: Record<string, unknown>,
+    ctx: ToolExecutionContext
+  ): ToolExecutionResult {
+    const docs = ctx.documents ?? this.documents
+    if (!docs) {
+      return { ok: false, output: 'Documents Hub service is not attached to this agent.' }
+    }
+    const id = typeof args.id === 'string' ? args.id.trim() : ''
+    const name = typeof args.name === 'string' ? args.name.trim() : ''
+    const content = typeof args.content === 'string' ? args.content : ''
+    const notes = typeof args.notes === 'string' ? args.notes.trim() : undefined
+
+    if (id) {
+      const updated = docs.saveContent({ id, content, notes })
+      return {
+        ok: true,
+        output: `Updated document "${updated.name}" (id="${updated.id}", ${updated.sizeBytes} bytes) in Lokos Documents Hub.`
+      }
+    }
+    if (!name) {
+      return {
+        ok: false,
+        output: 'Provide "name" (e.g. "summary.md") when creating a new document, or "id" when updating an existing document.'
+      }
+    }
+    const mimeType =
+      typeof args.mimeType === 'string' && args.mimeType.trim()
+        ? args.mimeType.trim()
+        : name.toLowerCase().endsWith('.md')
+          ? 'text/markdown'
+          : name.toLowerCase().endsWith('.json')
+            ? 'application/json'
+            : name.toLowerCase().endsWith('.csv')
+              ? 'text/csv'
+              : name.toLowerCase().endsWith('.html')
+                ? 'text/html'
+                : 'text/plain'
+    const sizeBytes = Buffer.byteLength(content, 'utf8')
+    const created = docs.upload({
+      name,
+      mimeType,
+      kind: 'text',
+      sizeBytes,
+      data: content,
+      notes
+    })
+    return {
+      ok: true,
+      output: `Saved new document "${created.name}" (id="${created.id}", ${created.sizeBytes} bytes) to Lokos Documents Hub.`
     }
   }
 }

@@ -37,6 +37,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ipcInvoke } from '../lib/ipc-client'
 import { useAppStore, type NavSection } from '../store/app-store'
 import { ModelSelector } from './ModelSelector'
+import { McpServersModal } from './McpServersModal'
 import { ContextMenu, Modal, type ContextMenuItem } from './Overlays'
 import { RightContextPanel } from './RightContextPanel'
 import {
@@ -1059,6 +1060,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
         </div>
       </Modal>
+
+      {/* Global MCP Servers & mcp.json Manager Modal */}
+      <McpServersModal />
 
       {/* Minimal Toast Stack */}
       {toasts.length > 0 && (

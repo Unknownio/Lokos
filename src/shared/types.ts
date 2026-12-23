@@ -594,6 +594,9 @@ export type AgentToolId =
   | 'web_search'
   | 'memory_recall'
   | 'memory_save'
+  | 'list_documents'
+  | 'read_document'
+  | 'save_document'
 
 export type AgentToolCategory = 'workspace' | 'screen-computer' | 'utility'
 
@@ -649,7 +652,7 @@ export interface AgentInput {
 export interface AgentToolTraceDTO {
   id: string
   step: number
-  toolId: AgentToolId
+  toolId: AgentToolId | string
   args: Record<string, unknown>
   status: 'running' | 'awaiting-approval' | 'approved' | 'denied' | 'ok' | 'error'
   output: string
@@ -763,7 +766,7 @@ export interface PendingAgentApprovalDTO {
   runId: string
   agentId: string
   step: number
-  toolId: AgentToolId
+  toolId: AgentToolId | string
   toolLabel: string
   args: Record<string, unknown>
   summary: string
@@ -922,4 +925,55 @@ export interface WorkspaceDocumentDetailDTO extends WorkspaceDocumentItemDTO {
   data: string | null
   truncated: boolean
   notes: string
+}
+
+/* ---------- Phase 6: Model Context Protocol (MCP) Servers ---------- */
+
+export type McpTransportKind = 'stdio' | 'http'
+export type McpConnectionState = 'connected' | 'connecting' | 'disabled' | 'error'
+
+export interface McpToolInfoDTO {
+  name: string
+  qualifiedName: string
+  description: string
+  inputSchema: Record<string, unknown>
+  readOnlyHint: boolean
+}
+
+export interface McpResourceInfoDTO {
+  uri: string
+  name: string
+  description: string | null
+  mimeType: string | null
+}
+
+export interface McpServerDTO {
+  id: string
+  name: string
+  transport: McpTransportKind
+  command: string
+  args: string[]
+  envKeys: string[]
+  url: string
+  headerKeys: string[]
+  enabled: boolean
+  status: McpConnectionState
+  statusMessage: string | null
+  serverVersion: string | null
+  tools: McpToolInfoDTO[]
+  resources: McpResourceInfoDTO[]
+  recentLogs: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface McpServerInput {
+  name: string
+  transport: McpTransportKind
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
+  headers?: Record<string, string>
+  enabled: boolean
 }

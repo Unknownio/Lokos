@@ -27,8 +27,24 @@ const agentToolId = z.enum([
   'http_fetch',
   'web_search',
   'memory_recall',
-  'memory_save'
+  'memory_save',
+  'list_documents',
+  'read_document',
+  'save_document'
 ])
+
+const mcpServerInput = z
+  .object({
+    name: z.string().min(1).max(120),
+    transport: z.enum(['stdio', 'http']),
+    command: z.string().max(1024).optional(),
+    args: z.array(z.string().max(2048)).max(50).optional(),
+    env: z.record(z.string().min(1).max(120), z.string().max(4096)).optional(),
+    url: z.string().max(2048).optional(),
+    headers: z.record(z.string().min(1).max(120), z.string().max(4096)).optional(),
+    enabled: z.boolean()
+  })
+  .strict()
 
 const agentInput = z
   .object({
@@ -38,7 +54,7 @@ const agentInput = z
     configId: uuidOrAuto.nullable(),
     modelId: z.string().max(300).nullable(),
     workspaceFolders: z.array(z.string().min(1).max(1024)).max(20),
-    enabledTools: z.array(agentToolId).max(30),
+    enabledTools: z.array(agentToolId).max(40),
     approvalMode: z.enum(['confirm-all', 'confirm-sensitive', 'autonomous']),
     maxSteps: z.number().int().min(1).max(30),
     voiceAutoSpeak: z.boolean(),
@@ -517,5 +533,14 @@ export const IPC_SCHEMAS: Record<IpcChannel, z.ZodType> = {
       id: z.string().min(1).max(320),
       revealInFolder: z.boolean().optional()
     })
-    .strict()
+    .strict(),
+
+  /* Model Context Protocol (MCP) Client Servers */
+  'mcp:list': none,
+  'mcp:create': mcpServerInput,
+  'mcp:update': z.object({ id: uuid, input: mcpServerInput }).strict(),
+  'mcp:delete': z.object({ id: uuid }).strict(),
+  'mcp:reconnect': z.object({ id: uuid }).strict(),
+  'mcp:getJson': none,
+  'mcp:saveJson': z.object({ json: z.string().min(2).max(512_000) }).strict()
 }

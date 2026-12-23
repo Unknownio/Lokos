@@ -76,7 +76,7 @@ const CATEGORIES: {
     id: 'ai',
     label: 'AI',
     icon: Cpu,
-    keywords: 'temperature top p max output tokens global system prompt router fallback memory compact voice speech tts stt kokoro speaches whisper transcribe human neural thinking wait limit timeout web search research nemotron'
+    keywords: 'temperature top p max output tokens global system prompt router fallback memory compact voice speech tts stt kokoro speaches whisper transcribe human neural thinking wait limit timeout web search research nemotron mcp model context protocol documents'
   },
   {
     id: 'providers',
@@ -1131,6 +1131,20 @@ export function SettingsView() {
                   placeholder="Manual only (e.g. 24000)"
                   className="w-52 font-mono"
                 />
+              </SettingRow>
+
+              <SettingRow
+                title="Model Context Protocol (MCP) & Documents Bridge"
+                description="Connect external MCP servers (stdio commands, HTTP endpoints, or LM Studio / Claude mcp.json) so Agents can inspect documents, folders, databases, and external tools."
+              >
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => useAppStore.getState().setMcpModalOpen(true)}
+                >
+                  <PlugZap className="h-3.25 w-3.25 text-[var(--accent)]" />
+                  Manage MCP Servers (mcp.json)
+                </Button>
               </SettingRow>
 
               <div className="space-y-2 pt-2">
