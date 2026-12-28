@@ -166,6 +166,7 @@ export function AgentsView() {
     [agents, selectedAgentId]
   )
   const sessionFolders = activeAgentRun?.workspaceFolders ?? []
+  const requiresFolderToChat = sessionFolders.length === 0
   const sessionScreenWatch = Boolean(activeAgentRun?.screenWatchEnabled)
   const sessionScreenSourceId = activeAgentRun?.screenSourceId ?? null
   const activeQueueRunId = activeAgentStream?.runId ?? activeAgentRun?.id ?? null
@@ -472,6 +473,11 @@ export function AgentsView() {
     async (textToRun: string, fromLiveLoop = false) => {
       const clean = textToRun.trim()
       if (!clean || !activeAgent) return
+      if (sessionFolders.length === 0) {
+        pushToast('info', 'Select a workspace folder first to start chatting with the agent.')
+        const picked = await attachFolderToAgent(activeAgent.id)
+        if (!picked) return
+      }
       setPromptText('')
 
       if (activeAgentStream) {
@@ -497,8 +503,11 @@ export function AgentsView() {
     [
       activeAgent,
       activeAgentStream,
+      attachFolderToAgent,
       enqueueAgentPrompt,
       executeAgentTurn,
+      pushToast,
+      sessionFolders.length,
       sessionScreenWatch,
       sessionScreenSourceId
     ]
@@ -2010,10 +2019,37 @@ export function AgentsView() {
                   </div>
                 )}
 
-                <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors focus-within:border-[var(--border-focus)]">
+                {requiresFolderToChat && (
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-[var(--accent)]/40 bg-[var(--accent-soft)]/55 px-3.5 py-2 text-[12px]">
+                    <div className="flex items-center gap-2 text-[var(--fg-primary)]">
+                      <FolderPlus className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                      <span>
+                        <strong>Workspace folder required:</strong> Add a folder first to unlock chatting with {activeAgent.name}.
+                      </span>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      onClick={() => void attachFolderToAgent(activeAgent.id)}
+                    >
+                      <FolderPlus className="h-3.25 w-3.25" />
+                      Select Folder
+                    </Button>
+                  </div>
+                )}
+
+                <div
+                  className={clsx(
+                    'rounded-[10px] border bg-[var(--bg-surface)] transition-colors',
+                    requiresFolderToChat
+                      ? 'border-[var(--border-hairline)] opacity-75'
+                      : 'border-[var(--border-subtle)] focus-within:border-[var(--border-focus)]'
+                  )}
+                >
                   <textarea
                     ref={textareaRef}
                     rows={1}
+                    disabled={requiresFolderToChat}
                     value={promptText}
                     onChange={(e) => setPromptText(e.target.value)}
                     onKeyDown={(e) => {
@@ -2023,13 +2059,15 @@ export function AgentsView() {
                       }
                     }}
                     placeholder={
-                      activeAgentStream
-                        ? 'Agent is working — type & press Enter to queue your next instruction…'
-                        : liveHandsFree
-                          ? 'Live Voice is listening — or type a command…'
-                          : `Ask ${activeAgent.name} to edit code, watch your screen, or open/control apps…`
+                      requiresFolderToChat
+                        ? 'Select a workspace folder first (+ Add Code Folder) to start chatting with this agent…'
+                        : activeAgentStream
+                          ? 'Agent is working — type & press Enter to queue your next instruction…'
+                          : liveHandsFree
+                            ? 'Live Voice is listening — or type a command…'
+                            : `Ask ${activeAgent.name} to edit code, watch your screen, or open/control apps…`
                     }
-                    className="block max-h-44 w-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[13.5px] leading-[1.55] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
+                    className="block max-h-44 w-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[13.5px] leading-[1.55] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none disabled:cursor-not-allowed"
                   />
 
                   <div className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">
@@ -2100,7 +2138,7 @@ export function AgentsView() {
                         <Button
                           size="xs"
                           variant="primary"
-                          disabled={!promptText.trim()}
+                          disabled={requiresFolderToChat || !promptText.trim()}
                           onClick={() => void dispatchPrompt(promptText, false)}
                         >
                           <ArrowUp className="h-3.5 w-3.5" />

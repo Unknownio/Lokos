@@ -1,0 +1,102 @@
+import { sql } from 'drizzle-orm'
+import {
+  bigint,
+  boolean,
+  index,
+  integer,
+  pgTable,
+  text,
+  uniqueIndex
+} from 'drizzle-orm/pg-core'
+
+const ms = (name: string) => bigint(name, { mode: 'number' })
+
+/** Users have no email. They are identified by a generated Account Code (stored only as a hash). */
+export const users = pgTable(
+  'users',
+  {
+    id: text('id').primaryKey(),
+    /** sha256(normalized account code) - lookup key, code itself is never stored */
+    accountCodeHash: text('account_code_hash').notNull(),
+    /** scrypt hash of the recovery password (server-side login check) */
+    pwHash: text('pw_hash').notNull(),
+    /** random salt (base64) used by the BROWSER to derive the E2E key from the recovery password */
+    kdfSalt: text('kdf_salt').notNull(),
+    kdfIterations: integer('kdf_iterations').notNull().default(600000),
+    /** E2E key-check blob (ciphertext of a known string) so the client can verify the derived key */
+    keyCheck: text('key_check'),
+    failedLogins: integer('failed_logins').notNull().default(0),
+    lockedUntil: ms('locked_until').notNull().default(0),
+    createdAt: ms('created_at').notNull()
+  },
+  (t) => [uniqueIndex('users_code_idx').on(t.accountCodeHash)]
+)
+
+export const sessions = pgTable(
+  'sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** sha256 of the opaque cookie token */
+    tokenHash: text('token_hash').notNull(),
+    deviceLabel: text('device_label').notNull().default(''),
+    createdAt: ms('created_at').notNull(),
+    lastSeen: ms('last_seen').notNull(),
+    expiresAt: ms('expires_at').notNull()
+  },
+  (t) => [
+    uniqueIndex('sessions_token_idx').on(t.tokenHash),
+    index('sessions_user_idx').on(t.userId)
+  ]
+)
+
+/** Provider API keys, AES-256-GCM encrypted with the server master key. Never returned to clients. */
+export const providerKeys = pgTable(
+  'provider_keys',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    name: text('name').notNull(),
+    baseUrl: text('base_url').notNull().default(''),
+    enabled: boolean('enabled').notNull().default(true),
+    /** "iv.tag.ciphertext" (base64url) */
+    encKey: text('enc_key'),
+    createdAt: ms('created_at').notNull(),
+    updatedAt: ms('updated_at').notNull()
+  },
+  (t) => [index('provider_keys_user_idx').on(t.userId)]
+)
+
+/** Opaque E2E-encrypted client data (conversations, messages, documents, memory, settings). */
+export const encBlobs = pgTable(
+  'enc_blobs',
+  {
+    /** client-chosen id (uuid) */
+    id: text('id').notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    /** base64 ciphertext (AES-GCM, tag appended) */
+    encData: text('enc_data').notNull(),
+    iv: text('iv').notNull(),
+    sizeBytes: integer('size_bytes').notNull().default(0),
+    deleted: boolean('deleted').notNull().default(false),
+    updatedAt: ms('updated_at').notNull()
+  },
+  (t) => [
+    uniqueIndex('enc_blobs_pk').on(t.userId, t.id),
+    index('enc_blobs_sync_idx').on(t.userId, t.kind, t.updatedAt)
+  ]
+)
+
+export type UserRow = typeof users.$inferSelect
+export type SessionRow = typeof sessions.$inferSelect
+export type ProviderKeyRow = typeof providerKeys.$inferSelect
+export type EncBlobRow = typeof encBlobs.$inferSelect
+export const _sql = sql

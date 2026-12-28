@@ -31,3 +31,9 @@ Desktop.ini
 # Local personal roadmap / to-do notes
 TODO.md
 to-do.txt
+
+# Lokos Cloud (web)
+web/.next/
+web/node_modules/
+web/.env*
+!web/.env.example
