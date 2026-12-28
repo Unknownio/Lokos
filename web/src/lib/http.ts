@@ -3,6 +3,7 @@ import type { ZodType } from 'zod'
 import { getDb } from '@/db'
 import { AuthError, getSessionUser, SESSION_TTL_MS } from '@/lib/auth-service'
 import { BlobError } from '@/lib/blob-service'
+import { SecurityPolicyError } from '@/lib/ssrf'
 
 export const SESSION_COOKIE = 'lokos_session'
 
@@ -21,9 +22,15 @@ export function errorResponse(e: unknown): NextResponse {
     )
   }
   if (e instanceof BlobError) {
-    return json({ error: { code: e.code, message: e.message } }, e.code === 'too_large' ? 413 : 413)
+    return json({ error: { code: e.code, message: e.message } }, 413)
+  }
+  if (e instanceof SecurityPolicyError) {
+    return json({ error: { code: 'security_policy', message: e.message } }, 400)
   }
   if (e instanceof HttpError) return json({ error: { code: e.code, message: e.message } }, e.status)
+  if (e instanceof Error && e.message.includes('LOKOS_MASTER_KEY')) {
+    return json({ error: { code: 'config_error', message: e.message } }, 500)
+  }
   console.error('[api] unexpected error', e instanceof Error ? e.message : 'unknown')
   return json({ error: { code: 'internal', message: 'Something went wrong.' } }, 500)
 }

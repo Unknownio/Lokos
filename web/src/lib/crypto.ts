@@ -10,12 +10,15 @@ import {
 /* ---------- Server-side AES-256-GCM (provider API keys at rest) ---------- */
 
 function masterKey(): Buffer {
-  const raw = process.env.LOKOS_MASTER_KEY ?? ''
-  const key = Buffer.from(raw, 'base64')
-  if (key.length !== 32) {
-    throw new Error('LOKOS_MASTER_KEY must be 32 bytes, base64 encoded.')
+  const raw = (process.env.LOKOS_MASTER_KEY ?? '').trim().replace(/^['"]|['"]$/g, '')
+  if (!raw) {
+    throw new Error('LOKOS_MASTER_KEY is not set in Environment Variables.')
   }
-  return key
+  const asB64 = Buffer.from(raw, 'base64')
+  if (asB64.length === 32) return asB64
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) return Buffer.from(raw, 'hex')
+  if (raw.length >= 16) return createHash('sha256').update(raw, 'utf8').digest()
+  throw new Error('LOKOS_MASTER_KEY must be at least 32 random bytes (base64) or 16+ characters.')
 }
 
 /** Returns "iv.tag.ciphertext" (base64url). */
