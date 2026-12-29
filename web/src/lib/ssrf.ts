@@ -48,8 +48,9 @@ export async function assertSafeUpstreamUrl(rawUrl: string): Promise<URL> {
     throw new SecurityPolicyError('Invalid endpoint URL.')
   }
 
-  const allowTestLoopback =
-    process.env.NODE_ENV === 'test' && process.env.LOKOS_ALLOW_LOOPBACK_FOR_TESTS === '1'
+  const allowLocalLoopback =
+    (process.env.NODE_ENV === 'test' && process.env.LOKOS_ALLOW_LOOPBACK_FOR_TESTS === '1') ||
+    (process.env.NODE_ENV === 'development' && !process.env.VERCEL)
 
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new SecurityPolicyError('Endpoint URL must use http:// or https://.')
@@ -59,7 +60,7 @@ export async function assertSafeUpstreamUrl(rawUrl: string): Promise<URL> {
   }
 
   const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (allowTestLoopback && (host === '127.0.0.1' || host === 'localhost')) {
+  if (allowLocalLoopback && (host === '127.0.0.1' || host === 'localhost')) {
     return parsed
   }
 
@@ -79,7 +80,12 @@ export async function assertSafeUpstreamUrl(rawUrl: string): Promise<URL> {
     return parsed
   }
 
-  const records = await lookup(host, { all: true })
+  let records: { address: string }[]
+  try {
+    records = await lookup(host, { all: true })
+  } catch {
+    throw new SecurityPolicyError(`Could not resolve hostname "${host}".`)
+  }
   if (records.length === 0) {
     throw new SecurityPolicyError(`Could not resolve hostname "${host}".`)
   }

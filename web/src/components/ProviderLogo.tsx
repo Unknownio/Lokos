@@ -1,4 +1,4 @@
-import type { CloudProviderKind } from '@/lib/provider-service'
+import type { CloudProviderKind } from '@/lib/provider-types'
 
 export function LokosLogo({ className = 'h-5 w-5' }: { className?: string }) {
   return (

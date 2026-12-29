@@ -34,6 +34,8 @@ export interface ProviderDTO {
   updatedAt: number
 }
 
+export type KnownModelCapability = 'chat' | 'reasoning' | 'vision' | 'code'
+
 export interface CloudModelDTO {
   providerId: string
   providerName: string
@@ -43,6 +45,7 @@ export interface CloudModelDTO {
   displayName: string
   description: string
   contextWindow: number | null
+  capabilities?: KnownModelCapability[]
   isFree: boolean
   inputPerMTokUsd: number | null
   outputPerMTokUsd: number | null

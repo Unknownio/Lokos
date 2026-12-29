@@ -9,7 +9,10 @@ export const BLOB_KINDS = [
   'memory',
   'settings',
   'folder',
-  'prompt'
+  'prompt',
+  'agent',
+  'comparison',
+  'activity'
 ] as const
 export type BlobKind = (typeof BLOB_KINDS)[number]
 

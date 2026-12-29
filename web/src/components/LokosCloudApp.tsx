@@ -45,8 +45,12 @@ import {
   persistSessionCryptoKey,
   saveInstantLocalPrefs,
   WorkspaceDataStore,
+  type ActivityEventItem,
+  type ActivityEventKind,
+  type AgentProfileItem,
   type AttachmentItem,
   type CloudSettings,
+  type ComparisonRunItem,
   type ConversationItem,
   type DocumentItem,
   type FolderItem,
@@ -64,7 +68,13 @@ import {
   type CloudProviderKind,
   type ProviderDTO
 } from '@/lib/provider-types'
+import {
+  buildRealActivityTimeline,
+  resolveProviderFamilyCards,
+  type ProviderCheckRecord
+} from '@/lib/workspace-analytics'
 import { ChatComposer } from './ChatComposer'
+import { DashboardWorkspace } from './DashboardWorkspace'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { modelKey } from './ModelSelectorPopover'
 import { NerdMetadataBar } from './NerdMetadataBar'
@@ -75,7 +85,15 @@ import {
   type DeviceSessionInfo,
   type SettingsTabId
 } from './SettingsWorkspace'
+import {
+  AgentsWorkspaceView,
+  AnalyticsWorkspaceView,
+  ConversationsLibraryView,
+  ModelComparisonView,
+  ModelLibraryView
+} from './WorkspaceFeatureViews'
 import { WorkspaceSidebar, type ActiveWorkspaceView } from './WorkspaceSidebar'
+import { GlobalSearchPalette, WorkspaceTopBar } from './WorkspaceTopBar'
 
 export interface SessionUserInfo {
   id: string
@@ -225,6 +243,8 @@ export function LokosCloudApp({
   const [sessionUser, setSessionUser] = useState<SessionUserInfo | null>(initialUser)
   const [store, setStore] = useState<WorkspaceDataStoreInstance | null>(null)
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('account')
+  const [initialAddingProviderKind, setInitialAddingProviderKind] =
+    useState<CloudProviderKind | null>(null)
 
   // Device sync password confirmation (only needed if browser IndexedDB key cache was cleared while cookie remained)
   const [pwInput, setPwInput] = useState('')
@@ -236,9 +256,11 @@ export function LokosCloudApp({
     ...DEFAULT_CLOUD_SETTINGS,
     ...loadInstantLocalPrefs()
   }))
-  const [view, setView] = useState<ActiveWorkspaceView>('chat')
+  const [view, setView] = useState<ActiveWorkspaceView>('dashboard')
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
+  const [preselectedCompareKeys, setPreselectedCompareKeys] = useState<string[]>([])
   const [toast, setToast] = useState<string | null>(null)
   const [draggingFiles, setDraggingFiles] = useState(false)
 
@@ -249,6 +271,9 @@ export function LokosCloudApp({
   const [messages, setMessages] = useState<MessageItem[]>([])
   const [documents, setDocuments] = useState<DocumentItem[]>([])
   const [memories, setMemories] = useState<MemoryItem[]>([])
+  const [agents, setAgents] = useState<AgentProfileItem[]>([])
+  const [comparisons, setComparisons] = useState<ComparisonRunItem[]>([])
+  const [activities, setActivities] = useState<ActivityEventItem[]>([])
   const [quota, setQuota] = useState({ usedBytes: 0, quotaBytes: 50 * 1024 * 1024 })
   const [syncing, setSyncing] = useState(false)
   const [logs, setLogs] = useState<ClientLogEntry[]>([])
@@ -256,6 +281,7 @@ export function LokosCloudApp({
   // Providers & models
   const [providers, setProviders] = useState<ProviderDTO[]>([])
   const [models, setModels] = useState<CloudModelDTO[]>([])
+  const [providerChecks, setProviderChecks] = useState<Record<string, ProviderCheckRecord>>({})
   const [selectedProviderId, setSelectedProviderId] = useState('')
   const [selectedModelId, setSelectedModelId] = useState('')
   const [loadingModels, setLoadingModels] = useState(false)
@@ -351,9 +377,34 @@ export function LokosCloudApp({
     setMessages(v.list<MessageItem>('message'))
     setDocuments(v.list<DocumentItem>('document'))
     setMemories(v.list<MemoryItem>('memory'))
+    setAgents(v.list<AgentProfileItem>('agent'))
+    setComparisons(v.list<ComparisonRunItem>('comparison'))
+    setActivities(v.list<ActivityEventItem>('activity'))
     const st = v.getSettings()
     setSettings(st)
   }, [])
+
+  const recordActivity = useCallback(
+    async (kind: ActivityEventKind, title: string, detail?: string) => {
+      if (!store) return
+      const item: ActivityEventItem = {
+        id: uid('act'),
+        kind,
+        title,
+        detail,
+        createdAt: Date.now()
+      }
+      await store.put('activity', item)
+      const all = store.list<ActivityEventItem>('activity')
+      if (all.length > 120) {
+        for (const stale of all.slice(120)) {
+          await store.remove(stale.id, 'activity')
+        }
+      }
+      setActivities(store.list<ActivityEventItem>('activity'))
+    },
+    [store]
+  )
 
   const loadProvidersAndModels = useCallback(
     async (
@@ -401,16 +452,49 @@ export function LokosCloudApp({
       setLoadingModels(true)
       try {
         const allModels: CloudModelDTO[] = []
+        const checksPatch: Record<string, ProviderCheckRecord> = {}
         await Promise.all(
           enabled.map(async (p) => {
             const q = p.kind === 'openrouter' && freeOnlyPref ? '?freeOnly=1' : ''
-            const mr = await fetch(`/api/providers/${p.id}/models${q}`, { cache: 'no-store' })
-            if (mr.ok) {
-              const d = (await mr.json()) as { models: CloudModelDTO[] }
-              allModels.push(...d.models)
+            const t0 = performance.now()
+            try {
+              const mr = await fetch(`/api/providers/${p.id}/models${q}`, { cache: 'no-store' })
+              const elapsed = Math.round(performance.now() - t0)
+              if (mr.ok) {
+                const d = (await mr.json()) as {
+                  models: CloudModelDTO[]
+                  latencyMs?: number
+                }
+                allModels.push(...d.models)
+                checksPatch[p.id] = {
+                  status: 'ok',
+                  checkedAt: Date.now(),
+                  latencyMs: d.latencyMs ?? elapsed,
+                  modelCount: d.models.length
+                }
+              } else {
+                const errData = (await mr.json().catch(() => ({}))) as {
+                  error?: { message?: string }
+                }
+                checksPatch[p.id] = {
+                  status: 'error',
+                  checkedAt: Date.now(),
+                  latencyMs: elapsed,
+                  modelCount: 0,
+                  detail: errData.error?.message || `HTTP ${mr.status}`
+                }
+              }
+            } catch (err) {
+              checksPatch[p.id] = {
+                status: 'error',
+                checkedAt: Date.now(),
+                modelCount: 0,
+                detail: (err as Error).message || 'Network error'
+              }
             }
           })
         )
+        setProviderChecks((prev) => ({ ...prev, ...checksPatch }))
         setModels(allModels)
         if (allModels.length > 0) {
           const match =
@@ -443,12 +527,15 @@ export function LokosCloudApp({
       if (st.defaultLanding === 'documents') {
         setView('documents')
       } else if (st.defaultLanding === 'last-chat') {
-        const first = v.list<ConversationItem>('conversation')[0]
+        const first = v.list<ConversationItem>('conversation').find((c) => !c.archived)
         setActiveConvId(first?.id ?? null)
+        setView('chat')
+      } else if (st.defaultLanding === 'new-chat') {
+        setActiveConvId(null)
         setView('chat')
       } else {
         setActiveConvId(null)
-        setView('chat')
+        setView('dashboard')
       }
 
       setSyncing(true)
@@ -557,11 +644,12 @@ export function LokosCloudApp({
         setView('chat')
       } else if (k === 'k') {
         e.preventDefault()
-        setSidebarOpen(true)
-        setTimeout(() => sidebarSearchRef.current?.focus(), 30)
+        setGlobalSearchOpen((v) => !v)
       } else if (k === 'b') {
         e.preventDefault()
-        setSidebarOpen((v) => !v)
+        const nextOpen = !sidebarOpen
+        setSidebarOpen(nextOpen)
+        void updateSettings({ sidebarBehavior: nextOpen ? 'expanded' : 'collapsed' })
       } else if (k === 'e' && e.shiftKey) {
         e.preventDefault()
         setSettingsTab('account')
@@ -569,15 +657,15 @@ export function LokosCloudApp({
       } else if (k === '/') {
         e.preventDefault()
         void updateSettings({ nerdMode: !settings.nerdMode })
-        notify(`Nerd Mode ${!settings.nerdMode ? 'ON (hover AI messages)' : 'OFF'}`)
+        notify(`Nerd Mode ${!settings.nerdMode ? 'ON (engineering telemetry visible)' : 'OFF'}`)
       } else if (k === ',') {
         e.preventDefault()
-        setView((v) => (v === 'settings' ? 'chat' : 'settings'))
+        setView((v) => (v === 'settings' ? 'dashboard' : 'settings'))
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [store, settings.nerdMode, updateSettings, notify])
+  }, [store, sidebarOpen, settings.nerdMode, updateSettings, notify])
 
   const handleConfirmDevicePassword = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -603,9 +691,100 @@ export function LokosCloudApp({
     setMessages([])
     setDocuments([])
     setMemories([])
+    setAgents([])
+    setComparisons([])
+    setActivities([])
     router.replace('/signin')
     router.refresh()
   }
+
+  const providerOverviewCards = useMemo(
+    () => resolveProviderFamilyCards(providers, models, providerChecks),
+    [providers, models, providerChecks]
+  )
+
+  const recentActivityTimeline = useMemo(
+    () =>
+      buildRealActivityTimeline({
+        activities,
+        conversations,
+        documents,
+        limit: 15
+      }),
+    [activities, conversations, documents]
+  )
+
+  const testProviderConnection = useCallback(
+    async (p: ProviderDTO) => {
+      const q = p.kind === 'openrouter' && settings.openRouterFreeOnly ? '?freeOnly=1' : ''
+      const t0 = performance.now()
+      try {
+        const r = await fetch(`/api/providers/${p.id}/models${q}`, { cache: 'no-store' })
+        const elapsed = Math.round(performance.now() - t0)
+        const d = (await r.json()) as {
+          count?: number
+          latencyMs?: number
+          error?: { message?: string }
+        }
+        if (r.ok) {
+          setProviderChecks((prev) => ({
+            ...prev,
+            [p.id]: {
+              status: 'ok',
+              checkedAt: Date.now(),
+              latencyMs: d.latencyMs ?? elapsed,
+              modelCount: d.count ?? 0
+            }
+          }))
+          await loadProvidersAndModels(
+            settings.openRouterFreeOnly,
+            settings.defaultProviderId,
+            settings.defaultModelId
+          )
+          void recordActivity(
+            'provider.tested',
+            `Connection verified: ${p.name}`,
+            `${d.count ?? 0} models in ${d.latencyMs ?? elapsed}ms`
+          )
+          return {
+            ok: true,
+            detail: `Connected · ${d.count ?? 0} models synced in ${d.latencyMs ?? elapsed}ms`
+          }
+        }
+        const errMsg = d.error?.message || 'Connection failed'
+        setProviderChecks((prev) => ({
+          ...prev,
+          [p.id]: {
+            status: 'error',
+            checkedAt: Date.now(),
+            latencyMs: elapsed,
+            modelCount: 0,
+            detail: errMsg
+          }
+        }))
+        return { ok: false, detail: errMsg }
+      } catch (err) {
+        const errMsg = (err as Error).message || 'Connection failed'
+        setProviderChecks((prev) => ({
+          ...prev,
+          [p.id]: {
+            status: 'error',
+            checkedAt: Date.now(),
+            modelCount: 0,
+            detail: errMsg
+          }
+        }))
+        return { ok: false, detail: errMsg }
+      }
+    },
+    [
+      loadProvidersAndModels,
+      recordActivity,
+      settings.defaultModelId,
+      settings.defaultProviderId,
+      settings.openRouterFreeOnly
+    ]
+  )
 
   /* ==================== Chat & Streaming Engine ==================== */
 
@@ -750,6 +929,13 @@ export function LokosCloudApp({
         await store.put('conversation', conv, { ephemeralOnly })
         setActiveConvId(convId)
         history = []
+        if (!ephemeralOnly) {
+          void recordActivity(
+            'conversation.created',
+            `Conversation created: ${conv.title}`,
+            selectedModelId || undefined
+          )
+        }
       } else if (activeConversation) {
         await store.put(
           'conversation',
@@ -921,6 +1107,13 @@ export function LokosCloudApp({
 
       await store.put('message', assistantMsg, { ephemeralOnly })
       refreshFromStore(store)
+      if (!ephemeralOnly) {
+        void recordActivity(
+          'api.usage',
+          `API response recorded (${selectedModelId})`,
+          `${assistantMsg.inputTokens ?? 0}→${assistantMsg.outputTokens ?? 0} tokens · ${assistantMsg.latencyMs}ms`
+        )
+      }
       pushLog(
         'info',
         'chat.complete',
@@ -1132,6 +1325,72 @@ export function LokosCloudApp({
         </div>
       )}
 
+      {/* Global Raycast-Style Search & Command Palette (⌘K) */}
+      <GlobalSearchPalette
+        open={globalSearchOpen}
+        conversations={conversations}
+        folders={folders}
+        models={models}
+        agents={agents}
+        documents={documents}
+        onClose={() => setGlobalSearchOpen(false)}
+        onNavigateView={(next) => {
+          if (next === 'settings') {
+            setInitialAddingProviderKind(null)
+            setSettingsTab('general')
+          }
+          setView(next)
+        }}
+        onNewChat={() => {
+          setActiveConvId(null)
+          setView('chat')
+        }}
+        onSelectConversation={(id) => {
+          setActiveConvId(id)
+          setView('chat')
+        }}
+        onStartChatWithModel={(providerId, modelId) => {
+          setSelectedProviderId(providerId)
+          setSelectedModelId(modelId)
+          setActiveConvId(null)
+          setView('chat')
+        }}
+        onStartChatWithAgent={(agent) => {
+          if (agent.providerId && agent.modelId) {
+            setSelectedProviderId(agent.providerId)
+            setSelectedModelId(agent.modelId)
+          }
+          setDraftSystemPrompt(agent.instructions)
+          setWebSearchActive(agent.webSearchEnabled)
+          const agentDocs = documents.filter((d) => agent.documentIds.includes(d.id))
+          if (agentDocs.length > 0) {
+            setAttachments(
+              agentDocs.map((d) => ({
+                name: d.name,
+                mimeType: d.mimeType,
+                kind: 'text',
+                data: d.content
+              }))
+            )
+          }
+          setActiveConvId(null)
+          setView('chat')
+          notify(`Agent "${agent.name}" loaded into chat`)
+        }}
+        onOpenDocument={(doc) => {
+          setEditingDoc(doc)
+          setDocName(doc.name)
+          setDocBody(doc.content)
+          setDocNotes(doc.notes)
+          setView('documents')
+        }}
+        onOpenProvidersSettings={() => {
+          setInitialAddingProviderKind(null)
+          setSettingsTab('providers')
+          setView('settings')
+        }}
+      />
+
       {/* Left Collapsible & Resizable Sidebar */}
       <WorkspaceSidebar
         open={sidebarOpen}
@@ -1140,6 +1399,9 @@ export function LokosCloudApp({
         activeView={view}
         conversations={conversations}
         folders={folders}
+        agentsCount={agents.length}
+        documentsCount={documents.length}
+        modelsCount={models.length}
         activeConvId={activeConvId}
         username={sessionUser.username}
         userEmail={sessionUser.email}
@@ -1149,7 +1411,11 @@ export function LokosCloudApp({
         nerdMode={settings.nerdMode}
         labels={labels}
         searchInputRef={sidebarSearchRef}
-        onToggleCollapse={() => setSidebarOpen((v) => !v)}
+        onToggleCollapse={() => {
+          const next = !sidebarOpen
+          setSidebarOpen(next)
+          void updateSettings({ sidebarBehavior: next ? 'expanded' : 'collapsed' })
+        }}
         onCloseMobile={() => setMobileSidebarOpen(false)}
         onResizeWidth={(sidebarWidth) => void updateSettings({ sidebarWidth })}
         onNewChat={() => {
@@ -1165,6 +1431,14 @@ export function LokosCloudApp({
           if (!hit) return
           await store.put('conversation', { ...hit, pinned, updatedAt: Date.now() })
           refreshFromStore(store)
+        }}
+        onArchiveConversation={async (id, archived) => {
+          const hit = conversations.find((c) => c.id === id)
+          if (!hit) return
+          await store.put('conversation', { ...hit, archived, updatedAt: Date.now() })
+          if (archived && activeConvId === id) setActiveConvId(null)
+          refreshFromStore(store)
+          notify(archived ? 'Conversation archived' : 'Conversation restored')
         }}
         onMoveConversationToFolder={async (id, folderId) => {
           const hit = conversations.find((c) => c.id === id)
@@ -1200,14 +1474,19 @@ export function LokosCloudApp({
           refreshFromStore(store)
         }}
         onSelectView={(next) => {
-          if (next === 'settings') setSettingsTab('general')
+          if (next === 'settings') {
+            setInitialAddingProviderKind(null)
+            setSettingsTab('general')
+          }
           setView(next)
         }}
         onOpenAccountSettings={() => {
+          setInitialAddingProviderKind(null)
           setSettingsTab('account')
           setView('settings')
         }}
         onOpenProvidersSettings={() => {
+          setInitialAddingProviderKind(null)
           setSettingsTab('providers')
           setView('settings')
         }}
@@ -1216,6 +1495,83 @@ export function LokosCloudApp({
 
       {/* Right Main Workspace Column */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Minimal Persistent Top Command Bar */}
+        <WorkspaceTopBar
+          activeView={view}
+          subTitle={
+            view === 'chat' ? (activeConversation?.title ?? labels.newChat) : null
+          }
+          ephemeralBadge={!settings.autoSaveConversations && view === 'chat'}
+          livePerfText={livePerfText}
+          nerdMode={settings.nerdMode}
+          syncing={syncing || loadingModels}
+          theme={settings.theme}
+          username={sessionUser.username}
+          userEmail={sessionUser.email}
+          avatarDataUrl={sessionUser.avatarDataUrl}
+          providerCards={providerOverviewCards}
+          recentActivity={recentActivityTimeline}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onNavigateView={(next) => {
+            if (next === 'settings') {
+              setInitialAddingProviderKind(null)
+              setSettingsTab('general')
+            }
+            setView(next)
+          }}
+          onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
+          onNewChat={() => {
+            setActiveConvId(null)
+            setView('chat')
+          }}
+          onNewComparison={() => setView('compare')}
+          onNewAgent={() => setView('agents')}
+          onUploadDocument={() => setView('documents')}
+          onNewProject={() => setView('projects')}
+          onAddProvider={() => {
+            setInitialAddingProviderKind(null)
+            setSettingsTab('providers')
+            setView('settings')
+          }}
+          onToggleTheme={() => {
+            const currentlyDark =
+              settings.theme === 'dark' ||
+              (settings.theme === 'system' &&
+                typeof document !== 'undefined' &&
+                document.documentElement.dataset.theme !== 'light')
+            void updateSettings({ theme: currentlyDark ? 'light' : 'dark' })
+          }}
+          onToggleNerdMode={() => {
+            const next = !settings.nerdMode
+            void updateSettings({ nerdMode: next })
+            notify(`Nerd Mode ${next ? 'ON' : 'OFF'}`)
+          }}
+          onSyncWorkspace={async () => {
+            setSyncing(true)
+            try {
+              const q = await store.sync()
+              setQuota(q)
+              refreshFromStore(store)
+              notify('Workspace synced')
+            } catch (err) {
+              notify((err as Error).message)
+            } finally {
+              setSyncing(false)
+            }
+          }}
+          onOpenAccountSettings={() => {
+            setInitialAddingProviderKind(null)
+            setSettingsTab('account')
+            setView('settings')
+          }}
+          onOpenProvidersSettings={() => {
+            setInitialAddingProviderKind(null)
+            setSettingsTab('providers')
+            setView('settings')
+          }}
+          onLogout={() => void handleLogout()}
+        />
+
         {view === 'settings' ? (
           <SettingsWorkspace
             account={{
@@ -1226,6 +1582,7 @@ export function LokosCloudApp({
               createdAt: sessionUser.createdAt
             }}
             initialTab={settingsTab}
+            initialAddingProviderKind={initialAddingProviderKind}
             conversationCount={conversations.length}
             settings={settings}
             providers={providers}
@@ -1235,7 +1592,7 @@ export function LokosCloudApp({
             devices={devices}
             usedBytes={quota.usedBytes}
             quotaBytes={quota.quotaBytes}
-            onBackToChat={() => setView('chat')}
+            onBackToChat={() => setView('dashboard')}
             onUpdateSettings={(patch) => {
               void updateSettings(patch)
               if (patch.openRouterFreeOnly !== undefined) {
@@ -1297,7 +1654,9 @@ export function LokosCloudApp({
                 notify(d.error?.message || 'Failed to add provider.')
                 throw new Error(d.error?.message || 'Failed')
               }
+              setInitialAddingProviderKind(null)
               notify(`Connected ${input.name}`)
+              void recordActivity('provider.connected', `Model provider connected: ${input.name}`, input.kind)
               await loadProvidersAndModels(settings.openRouterFreeOnly)
             }}
             onUpdateProvider={async (id, patch) => {
@@ -1311,31 +1670,19 @@ export function LokosCloudApp({
                 notify(d.error?.message || 'Update failed')
                 return
               }
+              const hit = providers.find((p) => p.id === id)
               notify('Updated provider')
+              void recordActivity(
+                'provider.updated',
+                `Model configuration updated: ${hit?.name ?? 'Provider'}`
+              )
               await loadProvidersAndModels(settings.openRouterFreeOnly)
             }}
             onDeleteProvider={async (id) => {
               await fetch(`/api/providers/${id}`, { method: 'DELETE' })
               await loadProvidersAndModels(settings.openRouterFreeOnly)
             }}
-            onTestProvider={async (p) => {
-              const q =
-                p.kind === 'openrouter' && settings.openRouterFreeOnly ? '?freeOnly=1' : ''
-              const r = await fetch(`/api/providers/${p.id}/models${q}`)
-              const d = (await r.json()) as {
-                count?: number
-                latencyMs?: number
-                error?: { message?: string }
-              }
-              if (r.ok) {
-                await loadProvidersAndModels(settings.openRouterFreeOnly)
-                return {
-                  ok: true,
-                  detail: `Connected · ${d.count ?? 0} models synced in ${d.latencyMs ?? 0}ms`
-                }
-              }
-              return { ok: false, detail: d.error?.message || 'Connection failed' }
-            }}
+            onTestProvider={testProviderConnection}
             onTestMcp={async (url) => {
               const r = await fetch('/api/mcp/test', {
                 method: 'POST',
@@ -1370,120 +1717,326 @@ export function LokosCloudApp({
           />
         ) : (
           <>
-            {/* Top Minimal Workspace Bar */}
-            <header className="safe-top flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 px-3 backdrop-blur-sm sm:px-5">
-              <div className="flex min-w-0 items-center gap-2">
-                <button
-                  type="button"
-                  aria-label="Open menu"
-                  onClick={() => setMobileSidebarOpen(true)}
-                  className="rounded p-1.5 text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] md:hidden cursor-pointer"
-                >
-                  <Menu className="h-4.5 w-4.5" />
-                </button>
+            {/* ==================== PREMIUM AI WORKSPACE DASHBOARD ==================== */}
+            {view === 'dashboard' && (
+              <DashboardWorkspace
+                username={sessionUser.username}
+                settings={settings}
+                conversations={conversations}
+                messages={messages}
+                documents={documents}
+                activities={activities}
+                providers={providers}
+                models={models}
+                providerChecks={providerChecks}
+                selectedProviderId={selectedProviderId}
+                selectedModelId={selectedModelId}
+                onUpdateSettings={(patch) => void updateSettings(patch)}
+                onNavigateView={(next) => {
+                  if (next === 'settings') {
+                    setInitialAddingProviderKind(null)
+                    setSettingsTab('general')
+                  }
+                  setView(next)
+                }}
+                onNewChat={() => {
+                  setActiveConvId(null)
+                  setView('chat')
+                }}
+                onStartChatWithModel={(providerId, modelId) => {
+                  setSelectedProviderId(providerId)
+                  setSelectedModelId(modelId)
+                  setActiveConvId(null)
+                  setView('chat')
+                }}
+                onSelectConversation={(id) => {
+                  setActiveConvId(id)
+                  setView('chat')
+                }}
+                onRenameConversation={async (id, title) => {
+                  const hit = conversations.find((c) => c.id === id)
+                  if (!hit) return
+                  await store.put('conversation', { ...hit, title, updatedAt: Date.now() })
+                  refreshFromStore(store)
+                }}
+                onPinConversation={async (id, pinned) => {
+                  const hit = conversations.find((c) => c.id === id)
+                  if (!hit) return
+                  await store.put('conversation', { ...hit, pinned, updatedAt: Date.now() })
+                  refreshFromStore(store)
+                }}
+                onArchiveConversation={async (id, archived) => {
+                  const hit = conversations.find((c) => c.id === id)
+                  if (!hit) return
+                  await store.put('conversation', { ...hit, archived, updatedAt: Date.now() })
+                  refreshFromStore(store)
+                  notify(archived ? 'Conversation archived' : 'Conversation restored')
+                }}
+                onDeleteConversation={async (id) => {
+                  const hit = conversations.find((c) => c.id === id)
+                  for (const m of messages.filter((x) => x.conversationId === id)) {
+                    await store.remove(m.id, 'message', { ephemeralOnly: m.ephemeral })
+                  }
+                  await store.remove(id, 'conversation', { ephemeralOnly: hit?.ephemeral })
+                  if (activeConvId === id) setActiveConvId(null)
+                  refreshFromStore(store)
+                  notify('Conversation deleted')
+                }}
+                onConfigureProviderKind={(kind) => {
+                  setInitialAddingProviderKind(kind ?? null)
+                  setSettingsTab('providers')
+                  setView('settings')
+                }}
+                onTestProvider={testProviderConnection}
+                onToggleFavoriteModel={(k) => {
+                  const exists = settings.favoriteModels.includes(k)
+                  const next = exists
+                    ? settings.favoriteModels.filter((x) => x !== k)
+                    : [...settings.favoriteModels, k]
+                  void updateSettings({ favoriteModels: next })
+                }}
+              />
+            )}
 
-                {!sidebarOpen && (
-                  <button
-                    type="button"
-                    title="Expand sidebar (⌘B)"
-                    onClick={() => setSidebarOpen(true)}
-                    className="hidden rounded p-1.5 text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] md:inline-flex cursor-pointer"
-                  >
-                    <PanelLeftOpen className="h-4 w-4" />
-                  </button>
-                )}
+            {/* ==================== CONVERSATIONS / PINNED / PROJECTS ==================== */}
+            {(view === 'conversations' || view === 'pinned' || view === 'projects') && (
+              <ConversationsLibraryView
+                mode={
+                  view === 'pinned' ? 'pinned' : view === 'projects' ? 'projects' : 'all'
+                }
+                conversations={conversations}
+                folders={folders}
+                messages={messages}
+                providers={providers}
+                onNewChat={() => {
+                  setActiveConvId(null)
+                  setView('chat')
+                }}
+                onSelectConversation={(id) => {
+                  setActiveConvId(id)
+                  setView('chat')
+                }}
+                onPinConversation={async (id, pinned) => {
+                  const hit = conversations.find((c) => c.id === id)
+                  if (!hit) return
+                  await store.put('conversation', { ...hit, pinned, updatedAt: Date.now() })
+                  refreshFromStore(store)
+                }}
+                onArchiveConversation={async (id, archived) => {
+                  const hit = conversations.find((c) => c.id === id)
+                  if (!hit) return
+                  await store.put('conversation', { ...hit, archived, updatedAt: Date.now() })
+                  refreshFromStore(store)
+                  notify(archived ? 'Conversation archived' : 'Conversation restored')
+                }}
+                onRenameConversation={async (id, title) => {
+                  const hit = conversations.find((c) => c.id === id)
+                  if (!hit) return
+                  await store.put('conversation', { ...hit, title, updatedAt: Date.now() })
+                  refreshFromStore(store)
+                }}
+                onMoveConversationToFolder={async (id, folderId) => {
+                  const hit = conversations.find((c) => c.id === id)
+                  if (!hit) return
+                  await store.put('conversation', { ...hit, folderId, updatedAt: Date.now() })
+                  refreshFromStore(store)
+                }}
+                onDeleteConversation={async (id) => {
+                  const hit = conversations.find((c) => c.id === id)
+                  for (const m of messages.filter((x) => x.conversationId === id)) {
+                    await store.remove(m.id, 'message', { ephemeralOnly: m.ephemeral })
+                  }
+                  await store.remove(id, 'conversation', { ephemeralOnly: hit?.ephemeral })
+                  if (activeConvId === id) setActiveConvId(null)
+                  refreshFromStore(store)
+                }}
+                onCreateFolder={async (name) => {
+                  const now = Date.now()
+                  await store.put('folder', {
+                    id: uid('fld'),
+                    name,
+                    createdAt: now,
+                    updatedAt: now
+                  })
+                  refreshFromStore(store)
+                }}
+                onDeleteFolder={async (folderId) => {
+                  for (const c of conversations.filter((x) => x.folderId === folderId)) {
+                    await store.put('conversation', { ...c, folderId: null })
+                  }
+                  await store.remove(folderId, 'folder')
+                  refreshFromStore(store)
+                }}
+              />
+            )}
 
-                <span className="truncate text-[13.5px] font-medium text-[var(--fg-primary)]">
-                  {view === 'chat'
-                    ? (activeConversation?.title ?? labels.newChat)
-                    : view === 'documents'
-                      ? 'Documents'
-                      : 'Cross-Model Memory'}
-                </span>
+            {/* ==================== MODEL COMPARISON ARENA ==================== */}
+            {view === 'compare' && (
+              <ModelComparisonView
+                models={models}
+                settings={settings}
+                comparisons={comparisons}
+                preselectedModelKeys={preselectedCompareKeys}
+                onSaveComparison={async (run) => {
+                  const existed = comparisons.some((c) => c.id === run.id)
+                  await store.put('comparison', run)
+                  refreshFromStore(store)
+                  if (!existed) {
+                    void recordActivity(
+                      'comparison.completed',
+                      `Model comparison completed (${run.results.length} models)`,
+                      run.prompt.slice(0, 60)
+                    )
+                  }
+                }}
+                onDeleteComparison={async (id) => {
+                  await store.remove(id, 'comparison')
+                  refreshFromStore(store)
+                }}
+                onContinueInChat={async (promptText, result) => {
+                  const now = Date.now()
+                  const convId = uid('conv')
+                  const conv: ConversationItem = {
+                    id: convId,
+                    title: promptText.replace(/\s+/g, ' ').slice(0, 64),
+                    providerId: result.providerId,
+                    modelId: result.modelId,
+                    createdAt: now,
+                    updatedAt: now
+                  }
+                  const uMsg: MessageItem = {
+                    id: uid('msg'),
+                    conversationId: convId,
+                    seq: 1,
+                    role: 'user',
+                    content: promptText,
+                    createdAt: now
+                  }
+                  const aMsg: MessageItem = {
+                    id: uid('msg'),
+                    conversationId: convId,
+                    seq: 2,
+                    role: 'assistant',
+                    content: result.content,
+                    providerId: result.providerId,
+                    providerName: result.providerName,
+                    providerKind: result.providerKind,
+                    modelId: result.modelId,
+                    inputTokens: result.inputTokens,
+                    outputTokens: result.outputTokens,
+                    estimatedCostUsd: result.estimatedCostUsd,
+                    latencyMs: result.latencyMs,
+                    firstTokenMs: result.firstTokenMs,
+                    createdAt: now + 1
+                  }
+                  await store.put('conversation', conv)
+                  await store.put('message', uMsg)
+                  await store.put('message', aMsg)
+                  refreshFromStore(store)
+                  setSelectedProviderId(result.providerId)
+                  setSelectedModelId(result.modelId)
+                  setActiveConvId(convId)
+                  setView('chat')
+                }}
+                onOpenProvidersSettings={() => {
+                  setInitialAddingProviderKind(null)
+                  setSettingsTab('providers')
+                  setView('settings')
+                }}
+              />
+            )}
 
-                {!settings.autoSaveConversations && view === 'chat' && (
-                  <span className="rounded border border-[var(--warn)]/35 bg-[var(--warn-soft)] px-1.5 py-0.25 text-[10.5px] text-[var(--warn)]">
-                    Ephemeral
-                  </span>
-                )}
-              </div>
+            {/* ==================== AI AGENTS WORKSPACE ==================== */}
+            {view === 'agents' && (
+              <AgentsWorkspaceView
+                agents={agents}
+                models={models}
+                documents={documents}
+                onSaveAgent={async (agent, isNew) => {
+                  await store.put('agent', agent)
+                  refreshFromStore(store)
+                  notify(isNew ? `Created agent "${agent.name}"` : `Updated "${agent.name}"`)
+                  if (isNew) {
+                    void recordActivity(
+                      'agent.created',
+                      `AI agent created: ${agent.name}`,
+                      agent.role
+                    )
+                  }
+                }}
+                onDeleteAgent={async (id) => {
+                  await store.remove(id, 'agent')
+                  refreshFromStore(store)
+                }}
+                onStartAgentChat={(agent) => {
+                  if (agent.providerId && agent.modelId) {
+                    setSelectedProviderId(agent.providerId)
+                    setSelectedModelId(agent.modelId)
+                  }
+                  setDraftSystemPrompt(agent.instructions)
+                  setWebSearchActive(agent.webSearchEnabled)
+                  const agentDocs = documents.filter((d) => agent.documentIds.includes(d.id))
+                  if (agentDocs.length > 0) {
+                    setAttachments(
+                      agentDocs.map((d) => ({
+                        name: d.name,
+                        mimeType: d.mimeType,
+                        kind: 'text',
+                        data: d.content
+                      }))
+                    )
+                  }
+                  setActiveConvId(null)
+                  setView('chat')
+                  notify(`Ready to chat with ${agent.name}`)
+                }}
+              />
+            )}
 
-              <div className="flex items-center gap-1.5">
-                {livePerfText && settings.nerdMode && (
-                  <span className="hidden font-mono text-[11px] text-[var(--fg-muted)] sm:inline">
-                    {livePerfText}
-                  </span>
-                )}
+            {/* ==================== MODEL LIBRARY ==================== */}
+            {view === 'models' && (
+              <ModelLibraryView
+                models={models}
+                favoriteKeys={settings.favoriteModels}
+                messages={messages}
+                onToggleFavorite={(k) => {
+                  const exists = settings.favoriteModels.includes(k)
+                  const next = exists
+                    ? settings.favoriteModels.filter((x) => x !== k)
+                    : [...settings.favoriteModels, k]
+                  void updateSettings({ favoriteModels: next })
+                }}
+                onStartChatWithModel={(providerId, modelId) => {
+                  setSelectedProviderId(providerId)
+                  setSelectedModelId(modelId)
+                  setActiveConvId(null)
+                  setView('chat')
+                }}
+                onCompareWithModel={(k) => {
+                  const second = models.find((m) => modelKey(m) !== k)
+                  setPreselectedCompareKeys(
+                    second ? [k, modelKey(second)] : [k]
+                  )
+                  setView('compare')
+                }}
+                onOpenProvidersSettings={() => {
+                  setInitialAddingProviderKind(null)
+                  setSettingsTab('providers')
+                  setView('settings')
+                }}
+              />
+            )}
 
-                {/* Download Desktop App Link */}
-                <a
-                  href={DESKTOP_RELEASES_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title="Download Lokos Desktop for full Agent coding, file creation & local models"
-                  className="hidden h-7 items-center gap-1.25 border border-[var(--border-hairline)] px-2 text-[11.5px] text-[var(--fg-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] sm:inline-flex"
-                  style={{ borderRadius: 'var(--radius-sm)' }}
-                >
-                  <Download className="h-3 w-3 text-[var(--accent)]" />
-                  <span>Desktop App</span>
-                </a>
-
-                {/* Quick Nerd Mode Visibility Pill */}
-                <button
-                  type="button"
-                  onClick={() => void updateSettings({ nerdMode: !settings.nerdMode })}
-                  title="Toggle Nerd Mode hover telemetry (⌘/)"
-                  className={clsx(
-                    'inline-flex h-7 items-center gap-1.25 border px-2 text-[11.5px] transition-colors cursor-pointer',
-                    settings.nerdMode
-                      ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
-                      : 'border-[var(--border-hairline)] text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-secondary)]'
-                  )}
-                  style={{ borderRadius: 'var(--radius-sm)' }}
-                >
-                  <Gauge className="h-3.25 w-3.25" />
-                  <span className="hidden sm:inline">Nerd</span>
-                </button>
-
-                <button
-                  type="button"
-                  title="Sync workspace"
-                  onClick={async () => {
-                    setSyncing(true)
-                    try {
-                      const q = await store.sync()
-                      setQuota(q)
-                      refreshFromStore(store)
-                      notify('Workspace synced')
-                    } catch (err) {
-                      notify((err as Error).message)
-                    } finally {
-                      setSyncing(false)
-                    }
-                  }}
-                  className="rounded p-1.5 text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
-                >
-                  <RefreshCw
-                    className={clsx(
-                      'h-3.75 w-3.75',
-                      (syncing || loadingModels) && 'animate-spin text-[var(--accent)]'
-                    )}
-                  />
-                </button>
-
-                <button
-                  type="button"
-                  title="Account & Settings (⌘,)"
-                  onClick={() => {
-                    setSettingsTab('account')
-                    setView('settings')
-                  }}
-                  className="rounded p-1.5 text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
-                >
-                  <Settings className="h-3.75 w-3.75" />
-                </button>
-              </div>
-            </header>
+            {/* ==================== FULL USAGE ANALYTICS ==================== */}
+            {view === 'analytics' && (
+              <AnalyticsWorkspaceView
+                conversations={conversations}
+                messages={messages}
+                providers={providers}
+                nerdMode={settings.nerdMode}
+                initialDateRange={settings.dashboardPrefs?.dateRange ?? '30d'}
+              />
+            )}
 
             {/* ==================== MAIN CHAT INTERFACE ==================== */}
             {view === 'chat' && (
@@ -1991,6 +2544,11 @@ export function LokosCloudApp({
                           })
                           refreshFromStore(store)
                           notify(`Uploaded ${f.name}`)
+                          void recordActivity(
+                            'document.uploaded',
+                            `Document uploaded: ${f.name}`,
+                            `${text.length.toLocaleString()} chars`
+                          )
                         }}
                       />
                     </label>
@@ -2051,9 +2609,11 @@ export function LokosCloudApp({
                       <button
                         type="button"
                         onClick={async () => {
+                          const isNewDoc = !documents.some((x) => x.id === editingDoc.id)
+                          const savedName = docName.trim() || 'untitled.md'
                           await store.put('document', {
                             ...editingDoc,
-                            name: docName.trim() || 'untitled.md',
+                            name: savedName,
                             content: docBody,
                             notes: docNotes,
                             updatedAt: Date.now()
@@ -2061,6 +2621,13 @@ export function LokosCloudApp({
                           setEditingDoc(null)
                           refreshFromStore(store)
                           notify('Document saved')
+                          if (isNewDoc) {
+                            void recordActivity(
+                              'document.uploaded',
+                              `Document created: ${savedName}`,
+                              `${docBody.length.toLocaleString()} chars`
+                            )
+                          }
                         }}
                         className="h-8 bg-[var(--accent)] px-3.5 text-[12px] font-medium text-[var(--accent-fg)] cursor-pointer"
                         style={{ borderRadius: 'var(--radius-sm)' }}

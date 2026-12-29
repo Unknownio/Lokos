@@ -15,6 +15,9 @@ export type VaultKind =
   | 'settings'
   | 'folder'
   | 'prompt'
+  | 'agent'
+  | 'comparison'
+  | 'activity'
 
 export interface FolderItem {
   id: string
@@ -36,13 +39,109 @@ export interface ConversationItem {
   id: string
   title: string
   folderId?: string | null
+  agentId?: string | null
   systemPrompt?: string
   providerId: string | null
   modelId: string | null
   pinned?: boolean
+  archived?: boolean
   ephemeral?: boolean
   createdAt: number
   updatedAt: number
+}
+
+export interface AgentProfileItem {
+  id: string
+  name: string
+  role: string
+  instructions: string
+  providerId: string | null
+  modelId: string | null
+  temperature: number
+  webSearchEnabled: boolean
+  documentIds: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ComparisonTargetResult {
+  providerId: string
+  providerName: string
+  providerKind: string
+  locality: 'local' | 'cloud'
+  modelId: string
+  displayName: string
+  content: string
+  status: 'streaming' | 'complete' | 'error'
+  errorMessage?: string
+  latencyMs: number | null
+  firstTokenMs: number | null
+  inputTokens: number | null
+  outputTokens: number | null
+  estimatedCostUsd: number | null
+}
+
+export interface ComparisonRunItem {
+  id: string
+  prompt: string
+  systemPrompt?: string
+  results: ComparisonTargetResult[]
+  preferredModelKey?: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export type ActivityEventKind =
+  | 'conversation.created'
+  | 'provider.connected'
+  | 'provider.updated'
+  | 'provider.tested'
+  | 'document.uploaded'
+  | 'agent.created'
+  | 'comparison.completed'
+  | 'api.usage'
+
+export interface ActivityEventItem {
+  id: string
+  kind: ActivityEventKind
+  title: string
+  detail?: string
+  createdAt: number
+}
+
+export type DashboardWidgetId =
+  | 'stats'
+  | 'quickActions'
+  | 'recentConversations'
+  | 'usageAnalytics'
+  | 'providers'
+  | 'models'
+  | 'systemStatus'
+  | 'activityFeed'
+
+export type DashboardDateRange = '7d' | '30d' | '90d' | 'all'
+
+export interface DashboardPreferences {
+  widgetOrder: DashboardWidgetId[]
+  hiddenWidgets: DashboardWidgetId[]
+  dateRange: DashboardDateRange
+}
+
+export const DEFAULT_DASHBOARD_WIDGET_ORDER: DashboardWidgetId[] = [
+  'stats',
+  'quickActions',
+  'recentConversations',
+  'usageAnalytics',
+  'providers',
+  'models',
+  'systemStatus',
+  'activityFeed'
+]
+
+export const DEFAULT_DASHBOARD_PREFS: DashboardPreferences = {
+  widgetOrder: DEFAULT_DASHBOARD_WIDGET_ORDER,
+  hiddenWidgets: [],
+  dateRange: '30d'
 }
 
 export interface AttachmentItem {
@@ -103,7 +202,7 @@ export type ThemeMode = 'dark' | 'light' | 'system'
 export type UiLanguage = 'en' | 'sq' | 'es' | 'de' | 'fr' | 'ja'
 export type FontSizeScale = 'small' | 'medium' | 'large'
 export type UiDensity = 'compact' | 'comfortable' | 'spacious'
-export type DefaultLanding = 'new-chat' | 'last-chat' | 'documents'
+export type DefaultLanding = 'dashboard' | 'new-chat' | 'last-chat' | 'documents'
 export type AccentColorId = 'blue' | 'indigo' | 'emerald' | 'violet' | 'amber' | 'rose'
 export type SidebarBehavior = 'expanded' | 'collapsed' | 'auto'
 export type ChatWidthMode = 'narrow' | 'standard' | 'wide' | 'full'
@@ -155,6 +254,9 @@ export interface CloudSettings {
   debugMode: boolean
   clientLogging: boolean
   perfMonitoring: boolean
+
+  /* Dashboard Personalization */
+  dashboardPrefs?: DashboardPreferences
 }
 
 export const DEFAULT_CLOUD_SETTINGS: CloudSettings = {
@@ -164,7 +266,7 @@ export const DEFAULT_CLOUD_SETTINGS: CloudSettings = {
   fontSize: 'medium',
   density: 'comfortable',
   enterToSend: true,
-  defaultLanding: 'new-chat',
+  defaultLanding: 'dashboard',
 
   defaultProviderId: null,
   defaultModelId: null,
@@ -194,9 +296,10 @@ export const DEFAULT_CLOUD_SETTINGS: CloudSettings = {
   animationsEnabled: true,
   nerdMode: true,
 
-  debugMode: false,
+    debugMode: false,
   clientLogging: true,
-  perfMonitoring: true
+  perfMonitoring: true,
+  dashboardPrefs: DEFAULT_DASHBOARD_PREFS
 }
 
 export const BUILTIN_PROMPT_PRESETS: PromptPresetItem[] = [
@@ -265,7 +368,8 @@ export function saveInstantLocalPrefs(settings: CloudSettings): void {
       nerdMode: settings.nerdMode,
       debugMode: settings.debugMode,
       clientLogging: settings.clientLogging,
-      perfMonitoring: settings.perfMonitoring
+      perfMonitoring: settings.perfMonitoring,
+      dashboardPrefs: settings.dashboardPrefs
     }
     window.localStorage.setItem(LOCAL_PREFS_KEY, JSON.stringify(subset))
   } catch {

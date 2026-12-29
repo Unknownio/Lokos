@@ -10,6 +10,7 @@ import {
   DEFAULT_BASE_URLS,
   type CloudModelDTO,
   type CloudProviderKind,
+  type KnownModelCapability,
   type ProviderDTO
 } from './provider-types'
 
@@ -28,6 +29,54 @@ function inferProviderLocality(kind: CloudProviderKind, baseUrl: string): 'local
   }
   if (/localhost|127\.0\.0\.1|trycloudflare\.com|ts\.net|ngrok/i.test(baseUrl)) return 'local'
   return 'cloud'
+}
+
+/** Only attributes capabilities when reliably known for the model family; never guesses unsupported claims. */
+export function inferKnownCapabilities(
+  kind: CloudProviderKind,
+  modelId: string
+): KnownModelCapability[] {
+  const m = modelId.toLowerCase()
+  const caps: KnownModelCapability[] = ['chat']
+
+  if (
+    /\b(?:o1|o3|o4)\b/.test(m) ||
+    m.includes('deepseek-r1') ||
+    m.includes('qwq') ||
+    m.includes('thinking') ||
+    m.includes('reasoner') ||
+    m.includes('gemini-2.5-pro') ||
+    m.includes('claude-opus-4') ||
+    m.includes('claude-sonnet-4')
+  ) {
+    caps.push('reasoning')
+  }
+
+  if (
+    kind === 'gemini' ||
+    kind === 'anthropic' ||
+    m.includes('gpt-4o') ||
+    m.includes('gpt-4.1') ||
+    m.includes('vision') ||
+    m.includes('-vl') ||
+    m.includes('pixtral') ||
+    m.includes('gemma-3')
+  ) {
+    caps.push('vision')
+  }
+
+  if (
+    m.includes('coder') ||
+    m.includes('codestral') ||
+    m.includes('sonnet') ||
+    m.includes('opus') ||
+    m.includes('gpt-4.1') ||
+    m.includes('deepseek')
+  ) {
+    caps.push('code')
+  }
+
+  return caps
 }
 
 function inferModelMeta(
@@ -253,6 +302,7 @@ export async function fetchProviderModels(
           displayName: 'Claude Sonnet 4.5',
           description: 'Frontier coding, agentic workflows, and nuanced technical writing.',
           contextWindow: 200_000,
+          capabilities: ['chat', 'reasoning', 'vision', 'code'],
           isFree: false,
           inputPerMTokUsd: 3,
           outputPerMTokUsd: 15
@@ -266,6 +316,7 @@ export async function fetchProviderModels(
           displayName: 'Claude Opus 4.5',
           description: 'Maximum reasoning depth for architecture and complex research.',
           contextWindow: 200_000,
+          capabilities: ['chat', 'reasoning', 'vision', 'code'],
           isFree: false,
           inputPerMTokUsd: 15,
           outputPerMTokUsd: 75
@@ -279,6 +330,7 @@ export async function fetchProviderModels(
           displayName: 'Claude 3.5 Haiku',
           description: 'Instant, lightweight responses with low token cost.',
           contextWindow: 200_000,
+          capabilities: ['chat', 'vision'],
           isFree: false,
           inputPerMTokUsd: 0.8,
           outputPerMTokUsd: 4
@@ -314,6 +366,7 @@ export async function fetchProviderModels(
             displayName: m.displayName || modelId,
             description: meta.description,
             contextWindow: meta.contextWindow,
+            capabilities: inferKnownCapabilities(row.kind, modelId),
             isFree: false,
             inputPerMTokUsd: /flash-lite/i.test(modelId) ? 0.1 : /flash/i.test(modelId) ? 0.3 : 1.25,
             outputPerMTokUsd: /flash-lite/i.test(modelId) ? 0.4 : /flash/i.test(modelId) ? 2.5 : 10
@@ -372,6 +425,7 @@ export async function fetchProviderModels(
           displayName: m.name || id,
           description: meta.description,
           contextWindow: meta.contextWindow,
+          capabilities: inferKnownCapabilities(row.kind, id),
           isFree,
           inputPerMTokUsd: pIn !== null && Number.isFinite(pIn) ? pIn : isFree ? 0 : null,
           outputPerMTokUsd: pOut !== null && Number.isFinite(pOut) ? pOut : isFree ? 0 : null

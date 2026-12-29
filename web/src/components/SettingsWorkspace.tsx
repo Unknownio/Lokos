@@ -228,6 +228,7 @@ async function resizeImageToAvatarDataUrl(file: File): Promise<string> {
 export function SettingsWorkspace({
   account,
   initialTab = 'account',
+  initialAddingProviderKind = null,
   conversationCount,
   settings,
   providers,
@@ -253,6 +254,7 @@ export function SettingsWorkspace({
 }: {
   account: AccountProfileSummary
   initialTab?: SettingsTabId
+  initialAddingProviderKind?: CloudProviderKind | null
   conversationCount: number
   settings: CloudSettings
   providers: ProviderDTO[]
@@ -360,10 +362,27 @@ export function SettingsWorkspace({
   }, [usernameDraft, account.username])
 
   // Provider configuration modal/accordion state
-  const [addingKind, setAddingKind] = useState<CloudProviderKind | null>(null)
-  const [draftName, setDraftName] = useState('')
-  const [draftUrl, setDraftUrl] = useState('')
+  const [addingKind, setAddingKind] = useState<CloudProviderKind | null>(
+    initialAddingProviderKind
+  )
+  const [draftName, setDraftName] = useState(() => {
+    if (!initialAddingProviderKind) return ''
+    return PROVIDER_CARDS.find((c) => c.kind === initialAddingProviderKind)?.label ?? ''
+  })
+  const [draftUrl, setDraftUrl] = useState(() =>
+    initialAddingProviderKind ? DEFAULT_BASE_URLS[initialAddingProviderKind] : ''
+  )
   const [draftKey, setDraftKey] = useState('')
+
+  useEffect(() => {
+    if (!initialAddingProviderKind) return
+    setAddingKind(initialAddingProviderKind)
+    setDraftName(
+      PROVIDER_CARDS.find((c) => c.kind === initialAddingProviderKind)?.label ?? ''
+    )
+    setDraftUrl(DEFAULT_BASE_URLS[initialAddingProviderKind])
+    setDraftKey('')
+  }, [initialAddingProviderKind])
   const [savingProv, setSavingProv] = useState(false)
   const [testResults, setTestResults] = useState<Record<string, { busy: boolean; text: string; ok?: boolean }>>({})
   const [editingKeyId, setEditingKeyId] = useState<string | null>(null)
@@ -1066,6 +1085,7 @@ export function SettingsWorkspace({
                       className="h-8 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] text-[var(--fg-primary)] outline-none"
                       style={{ borderRadius: 'var(--radius-sm)' }}
                     >
+                      <option value="dashboard">AI Workspace Dashboard</option>
                       <option value="new-chat">New Blank Chat</option>
                       <option value="last-chat">Last Active Conversation</option>
                       <option value="documents">Documents Workspace</option>
