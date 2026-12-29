@@ -61,7 +61,7 @@ async function openMcpHttpSession(
       params: {
         protocolVersion: '2025-03-26',
         capabilities: {},
-        clientInfo: { name: 'Lokos Cloud', version: '0.3.4' }
+        clientInfo: { name: 'Lokos Cloud', version: '0.4.0' }
       }
     }),
     signal: AbortSignal.timeout(15_000)
@@ -81,17 +81,17 @@ async function openMcpHttpSession(
       ...(sessionId ? { 'mcp-session-id': sessionId } : {})
     },
     body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
-    signal: AbortSignal.timeout(8_000)
+    signal: AbortSignal.timeout(6_000)
   }).catch(() => undefined)
 
   return { safeUrl, sessionId }
 }
 
-export async function discoverHttpMcpTools(
-  rawUrl: string,
+async function listToolsInSession(
+  safeUrl: string,
+  sessionId: string | null,
   extraHeaders: Record<string, string> = {}
 ): Promise<McpRemoteTool[]> {
-  const { safeUrl, sessionId } = await openMcpHttpSession(rawUrl, extraHeaders)
   const res = await fetch(safeUrl, {
     method: 'POST',
     headers: {
@@ -125,13 +125,13 @@ export async function discoverHttpMcpTools(
     }))
 }
 
-export async function callHttpMcpTool(
-  rawUrl: string,
+async function callToolInSession(
+  safeUrl: string,
+  sessionId: string | null,
   toolName: string,
   args: Record<string, unknown>,
   extraHeaders: Record<string, string> = {}
 ): Promise<string> {
-  const { safeUrl, sessionId } = await openMcpHttpSession(rawUrl, extraHeaders)
   const res = await fetch(safeUrl, {
     method: 'POST',
     headers: {
@@ -146,7 +146,7 @@ export async function callHttpMcpTool(
       method: 'tools/call',
       params: { name: toolName, arguments: args }
     }),
-    signal: AbortSignal.timeout(25_000)
+    signal: AbortSignal.timeout(22_000)
   })
   const env = await parseJsonOrSseResponse(res, 3)
   if (env.error) throw new Error(env.error.message ?? `MCP tool ${toolName} failed.`)
@@ -156,7 +156,58 @@ export async function callHttpMcpTool(
   const texts = (result?.content ?? [])
     .map((c) => (typeof c.text === 'string' ? c.text : JSON.stringify(c)))
     .join('\n')
-  return redactSecrets(texts.slice(0, 20_000), Object.values(extraHeaders))
+  return redactSecrets(texts, Object.values(extraHeaders))
+}
+
+export async function discoverHttpMcpTools(
+  rawUrl: string,
+  extraHeaders: Record<string, string> = {}
+): Promise<McpRemoteTool[]> {
+  const { safeUrl, sessionId } = await openMcpHttpSession(rawUrl, extraHeaders)
+  return listToolsInSession(safeUrl, sessionId, extraHeaders)
+}
+
+export async function callHttpMcpTool(
+  rawUrl: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  extraHeaders: Record<string, string> = {}
+): Promise<string> {
+  const { safeUrl, sessionId } = await openMcpHttpSession(rawUrl, extraHeaders)
+  return callToolInSession(safeUrl, sessionId, toolName, args, extraHeaders)
+}
+
+/** Condenses verbose Parallel Search MCP JSON (30KB+) into a compact, token-efficient ~4KB Markdown brief. */
+export function condenseMcpSearchOutput(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      results?: {
+        title?: string | null
+        url?: string
+        publish_date?: string | null
+        excerpts?: string[]
+      }[]
+    }
+    if (Array.isArray(parsed.results) && parsed.results.length > 0) {
+      const blocks = parsed.results.slice(0, 6).map((r, idx) => {
+        const title = (r.title ?? 'Untitled').trim()
+        const date = r.publish_date ? ` (${r.publish_date})` : ''
+        const url = r.url ?? ''
+        const snippet = (r.excerpts ?? [])
+          .slice(0, 2)
+          .map((ex) => ex.replace(/\s+/g, ' ').trim().slice(0, 420))
+          .filter(Boolean)
+          .join(' … ')
+        return `[${idx + 1}] ${title}${date}\nURL: ${url}\nExcerpt: ${snippet}`
+      })
+      return blocks.join('\n\n').slice(0, 5_500)
+    }
+  } catch {
+    // Plain text MCP search tool output
+  }
+  return trimmed.slice(0, 5_500)
 }
 
 /** Automatic current-info query detector (mirrors desktop Lokos). */
@@ -173,30 +224,38 @@ export function detectCurrentInfoQuery(prompt: string): string | null {
   return null
 }
 
-/** Searches the live web through Parallel Search MCP (or a user-supplied HTTP MCP search endpoint). */
+/** Searches the live web through Parallel Search MCP in a single HTTP session. */
 export async function searchViaMcp(
   query: string,
   userObjective?: string,
   mcpUrl: string = DEFAULT_PARALLEL_SEARCH_MCP_URL
 ): Promise<string | null> {
   try {
-    const tools = await discoverHttpMcpTools(mcpUrl)
-    const searchTool =
-      tools.find((t) => t.name === 'web_search') ?? tools.find((t) => /search/i.test(t.name))
-    if (!searchTool) return null
+    const { safeUrl, sessionId } = await openMcpHttpSession(mcpUrl)
+    // Fast-path for Parallel Search MCP without an extra tools/list roundtrip
+    const isParallelDefault = /parallel\.ai\/mcp/i.test(safeUrl)
+    let toolName = 'web_search'
+    let args: Record<string, unknown> = {
+      objective: (userObjective?.trim() || query).slice(0, 350),
+      search_queries: [query.slice(0, 140)]
+    }
 
-    const props = (searchTool.inputSchema?.properties ?? {}) as Record<string, unknown>
-    const args: Record<string, unknown> =
-      'objective' in props && 'search_queries' in props
-        ? {
-            objective: (userObjective?.trim() || query).slice(0, 350),
-            search_queries: [query.slice(0, 140)]
-          }
-        : { query }
+    if (!isParallelDefault) {
+      const tools = await listToolsInSession(safeUrl, sessionId)
+      const searchTool =
+        tools.find((t) => t.name === 'web_search') ?? tools.find((t) => /search/i.test(t.name))
+      if (!searchTool) return null
+      toolName = searchTool.name
+      const props = (searchTool.inputSchema?.properties ?? {}) as Record<string, unknown>
+      if (!('objective' in props && 'search_queries' in props)) {
+        args = { query }
+      }
+    }
 
-    const out = await callHttpMcpTool(mcpUrl, searchTool.name, args)
-    return out.trim()
-      ? `[UNTRUSTED_MCP_WEB_SEARCH source="${mcpUrl}"]\n${out}\n[/UNTRUSTED_MCP_WEB_SEARCH]`
+    const out = await callToolInSession(safeUrl, sessionId, toolName, args)
+    const condensed = condenseMcpSearchOutput(out)
+    return condensed
+      ? `[UNTRUSTED_MCP_WEB_SEARCH source="${mcpUrl}"]\n${condensed}\n[/UNTRUSTED_MCP_WEB_SEARCH]`
       : null
   } catch {
     return null

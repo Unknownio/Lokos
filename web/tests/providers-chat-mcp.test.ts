@@ -316,4 +316,22 @@ describe('Phase 4: SSRF Guard, Encrypted Providers, OpenRouter Free Filter, HTTP
     expect(block).toContain('User name is Luni.')
     expect(block).not.toContain('newyear')
   })
+
+  it('condenses large Parallel Search MCP JSON payloads so free models do not overflow context', async () => {
+    const { condenseMcpSearchOutput } = await import('@/lib/mcp-http')
+    const hugeJson = JSON.stringify({
+      search_id: 'search_123',
+      results: Array.from({ length: 12 }, (_, i) => ({
+        title: `Cybersquatting Report ${i + 1}`,
+        url: `https://example.com/report-${i + 1}`,
+        publish_date: '2026-12-23',
+        excerpts: ['A'.repeat(2000), 'B'.repeat(2000)]
+      }))
+    })
+    expect(hugeJson.length).toBeGreaterThan(40_000)
+    const condensed = condenseMcpSearchOutput(hugeJson)
+    expect(condensed.length).toBeLessThanOrEqual(5_500)
+    expect(condensed).toContain('Cybersquatting Report 1 (2026-12-23)')
+    expect(condensed).toContain('https://example.com/report-1')
+  })
 })

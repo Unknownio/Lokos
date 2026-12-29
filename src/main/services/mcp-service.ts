@@ -1149,6 +1149,6 @@ export class McpService {
 
     const res = await this.executeAgentTool(searchTool.qualifiedName, callArgs)
     if (!res.ok || !res.output.trim()) return null
-    return res.output
+    return res.output.slice(0, 7_000)
   }
 }

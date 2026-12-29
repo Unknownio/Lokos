@@ -99,7 +99,7 @@ export interface MemoryItem {
 }
 
 export type ThemeMode = 'dark' | 'light' | 'system'
-export type UiLanguage = 'en' | 'es' | 'de' | 'fr' | 'ja'
+export type UiLanguage = 'en' | 'sq' | 'es' | 'de' | 'fr' | 'ja'
 export type FontSizeScale = 'small' | 'medium' | 'large'
 export type UiDensity = 'compact' | 'comfortable' | 'spacious'
 export type DefaultLanding = 'new-chat' | 'last-chat' | 'documents'

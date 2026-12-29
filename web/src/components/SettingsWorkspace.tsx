@@ -401,6 +401,7 @@ export function SettingsWorkspace({
                       style={{ borderRadius: 'var(--radius-sm)' }}
                     >
                       <option value="en">English</option>
+                      <option value="sq">Shqip (Albanian)</option>
                       <option value="es">Español</option>
                       <option value="de">Deutsch</option>
                       <option value="fr">Français</option>

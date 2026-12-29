@@ -83,6 +83,8 @@ const I18N: Record<
     pinned: string
     projects: string
     recent: string
+    documents: string
+    memory: string
     settings: string
     composerPlaceholder: string
     welcomeTitle: string
@@ -95,10 +97,25 @@ const I18N: Record<
     pinned: 'Pinned',
     projects: 'Projects',
     recent: 'Recent',
+    documents: 'Documents',
+    memory: 'Memory',
     settings: 'Settings',
     composerPlaceholder: 'Ask anything, paste code, or drop files…',
     welcomeTitle: 'How can I help you build today?',
     welcomeSub: 'End-to-end encrypted workspace · Markdown, LaTeX & live MCP search ready.'
+  },
+  sq: {
+    newChat: 'Bisedë e re',
+    searchPlaceholder: 'Kërko bisedat…',
+    pinned: 'Të fiksuara',
+    projects: 'Projektet',
+    recent: 'Të fundit',
+    documents: 'Dokumentet',
+    memory: 'Kujtesa',
+    settings: 'Cilësimet',
+    composerPlaceholder: 'Pyet çfarë të duash, ngjit kod ose lësho skedarë…',
+    welcomeTitle: 'Si mund të të ndihmoj sot?',
+    welcomeSub: 'Hapësirë pune e enkriptuar skaj-më-skaj · Markdown, LaTeX dhe kërkimi në web gati.'
   },
   es: {
     newChat: 'Nuevo chat',
@@ -106,6 +123,8 @@ const I18N: Record<
     pinned: 'Fijados',
     projects: 'Proyectos',
     recent: 'Recientes',
+    documents: 'Documentos',
+    memory: 'Memoria',
     settings: 'Ajustes',
     composerPlaceholder: 'Pregunta lo que quieras, pega código o suelta archivos…',
     welcomeTitle: '¿En qué trabajamos hoy?',
@@ -117,6 +136,8 @@ const I18N: Record<
     pinned: 'Angepinnt',
     projects: 'Projekte',
     recent: 'Verlauf',
+    documents: 'Dokumente',
+    memory: 'Gedächtnis',
     settings: 'Einstellungen',
     composerPlaceholder: 'Frage stellen, Code einfügen oder Dateien ablegen…',
     welcomeTitle: 'Woran arbeiten wir heute?',
@@ -128,6 +149,8 @@ const I18N: Record<
     pinned: 'Épinglés',
     projects: 'Projets',
     recent: 'Récents',
+    documents: 'Documents',
+    memory: 'Mémoire',
     settings: 'Paramètres',
     composerPlaceholder: 'Posez une question, collez du code ou déposez un fichier…',
     welcomeTitle: 'Que construisons-nous aujourd’hui ?',
@@ -139,6 +162,8 @@ const I18N: Record<
     pinned: 'ピン留め',
     projects: 'プロジェクト',
     recent: '最近の履歴',
+    documents: 'ドキュメント',
+    memory: 'メモリ',
     settings: '設定',
     composerPlaceholder: '質問を入力、コードを貼り付け、またはファイルをドロップ…',
     welcomeTitle: '今日は何を構築しますか？',

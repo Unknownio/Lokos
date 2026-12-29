@@ -73,6 +73,8 @@ export function WorkspaceSidebar({
     pinned: string
     projects: string
     recent: string
+    documents: string
+    memory: string
     settings: string
   }
   onToggleCollapse: () => void
@@ -503,7 +505,7 @@ export function WorkspaceSidebar({
             style={{ borderRadius: 'var(--radius-sm)' }}
           >
             <FileText className="h-3.5 w-3.5" />
-            <span>Documents</span>
+            <span>{labels.documents}</span>
           </button>
           <button
             type="button"
@@ -520,7 +522,7 @@ export function WorkspaceSidebar({
             style={{ borderRadius: 'var(--radius-sm)' }}
           >
             <Brain className="h-3.5 w-3.5" />
-            <span>Memory</span>
+            <span>{labels.memory}</span>
           </button>
         </div>
 

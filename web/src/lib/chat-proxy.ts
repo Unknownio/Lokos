@@ -209,12 +209,30 @@ export async function streamProviderChat(
       }
       for await (const data of iterateSseDataLines(res.body)) {
         if (data === '[DONE]') break
-        const parsed = JSON.parse(data) as {
-          candidates?: { content?: { parts?: { text?: string }[] } }[]
+        let parsed: {
+          error?: { message?: string }
+          promptFeedback?: { blockReason?: string }
+          candidates?: {
+            finishReason?: string
+            content?: { parts?: { text?: string; thought?: boolean }[] }
+          }[]
           usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number }
         }
+        try {
+          parsed = JSON.parse(data)
+        } catch {
+          continue
+        }
+        if (parsed.error?.message) {
+          throw new Error(`Gemini: ${parsed.error.message}`)
+        }
+        if (parsed.promptFeedback?.blockReason) {
+          throw new Error(`Gemini blocked prompt: ${parsed.promptFeedback.blockReason}`)
+        }
         for (const pt of parsed.candidates?.[0]?.content?.parts ?? []) {
-          if (pt.text) onDelta(pt.text)
+          if (!pt.text) continue
+          if (pt.thought) onReasoningDelta(pt.text)
+          else onDelta(pt.text)
         }
         if (parsed.usageMetadata) {
           inputTokens = parsed.usageMetadata.promptTokenCount ?? inputTokens
@@ -267,13 +285,25 @@ export async function streamProviderChat(
       }
       for await (const data of iterateSseDataLines(res.body)) {
         if (data === '[DONE]') break
-        const ev = JSON.parse(data) as {
+        let ev: {
           type?: string
-          delta?: { type?: string; text?: string }
+          error?: { message?: string }
+          delta?: { type?: string; text?: string; thinking?: string }
           message?: { usage?: { input_tokens?: number; output_tokens?: number } }
           usage?: { output_tokens?: number }
         }
-        if (ev.type === 'content_block_delta' && ev.delta?.text) onDelta(ev.delta.text)
+        try {
+          ev = JSON.parse(data)
+        } catch {
+          continue
+        }
+        if (ev.type === 'error' || ev.error?.message) {
+          throw new Error(`Anthropic: ${ev.error?.message ?? 'stream error'}`)
+        }
+        if (ev.type === 'content_block_delta') {
+          if (ev.delta?.thinking) onReasoningDelta(ev.delta.thinking)
+          if (ev.delta?.text) onDelta(ev.delta.text)
+        }
         if (ev.message?.usage?.input_tokens !== undefined) {
           inputTokens = ev.message.usage.input_tokens
         }
@@ -325,13 +355,47 @@ export async function streamProviderChat(
       }
       for await (const data of iterateSseDataLines(res.body)) {
         if (data === '[DONE]') break
-        const parsed = JSON.parse(data) as {
-          choices?: { delta?: { content?: string; reasoning_content?: string } }[]
+        let parsed: {
+          error?: string | { message?: string; code?: number | string; metadata?: { raw?: string } }
+          choices?: {
+            delta?: {
+              content?: string | null
+              reasoning?: string | null
+              reasoning_content?: string | null
+            }
+            message?: {
+              content?: string | null
+              reasoning?: string | null
+              reasoning_content?: string | null
+            }
+          }[]
           usage?: { prompt_tokens?: number; completion_tokens?: number }
         }
-        const delta = parsed.choices?.[0]?.delta
-        if (delta?.reasoning_content) onReasoningDelta(delta.reasoning_content)
-        if (delta?.content) onDelta(delta.content)
+        try {
+          parsed = JSON.parse(data)
+        } catch {
+          continue
+        }
+        if (parsed.error) {
+          const errMsg =
+            typeof parsed.error === 'string'
+              ? parsed.error
+              : parsed.error.metadata?.raw ||
+                parsed.error.message ||
+                `Upstream error (${parsed.error.code ?? 'unknown'})`
+          throw new Error(`${row.name}: ${errMsg}`)
+        }
+        const choice = parsed.choices?.[0]
+        const reasoningChunk =
+          choice?.delta?.reasoning_content ??
+          choice?.delta?.reasoning ??
+          (!totalText ? (choice?.message?.reasoning_content ?? choice?.message?.reasoning) : null)
+        if (reasoningChunk) onReasoningDelta(reasoningChunk)
+
+        const contentChunk =
+          choice?.delta?.content ?? (!totalText ? choice?.message?.content : null)
+        if (contentChunk) onDelta(contentChunk)
+
         if (parsed.usage) {
           inputTokens = parsed.usage.prompt_tokens ?? inputTokens
           outputTokens = parsed.usage.completion_tokens ?? outputTokens
@@ -343,6 +407,12 @@ export async function streamProviderChat(
       inReasoningBlock = false
       emit({ type: 'delta', text: '</think>\n' })
       totalText += '</think>\n'
+    }
+
+    if (!totalText.trim()) {
+      throw new Error(
+        `${row.name} (${input.modelId}) returned an empty completion — the model may be rate-limited or overloaded. Try another model or retry.`
+      )
     }
 
     const finalIn =
