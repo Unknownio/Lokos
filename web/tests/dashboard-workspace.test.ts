@@ -148,9 +148,18 @@ describe('Workspace Dashboard Backend & Analytics Engine', () => {
     expect(payloadB.providers.localConfiguredCount).toBe(1)
     expect(payloadB.providers.authRequiredCount).toBe(0)
 
-    // User A stores encrypted agent, comparison, and activity blobs
+    // Agent blobs are rejected on Web (agentic mode is exclusive to Lokos Desktop App!)
+    const blockedAgentBlob = await blobsPut(
+      makeReq('/api/blobs', {
+        method: 'PUT',
+        cookie: cookieA,
+        body: { id: 'agt_1', kind: 'agent', encData: 'ENC_AGENT', iv: 'IV_1' }
+      })
+    )
+    expect(blockedAgentBlob.status).toBe(400)
+
+    // User A stores encrypted chat comparison and activity blobs
     for (const item of [
-      { id: 'agt_1', kind: 'agent', encData: 'ENC_AGENT', iv: 'IV_1' },
       { id: 'cmp_1', kind: 'comparison', encData: 'ENC_CMP', iv: 'IV_2' },
       { id: 'act_1', kind: 'activity', encData: 'ENC_ACT', iv: 'IV_3' }
     ]) {
@@ -167,7 +176,7 @@ describe('Workspace Dashboard Backend & Analytics Engine', () => {
     const listA = await blobsGet(makeReq('/api/blobs?since=0', { cookie: cookieA }))
     const dataA = (await listA.json()) as { blobs: { id: string; kind: string }[] }
     expect(dataA.blobs.map((b) => b.kind)).toEqual(
-      expect.arrayContaining(['agent', 'comparison', 'activity'])
+      expect.arrayContaining(['comparison', 'activity'])
     )
 
     // User B must never see User A's blobs

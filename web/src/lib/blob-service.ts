@@ -10,7 +10,6 @@ export const BLOB_KINDS = [
   'settings',
   'folder',
   'prompt',
-  'agent',
   'comparison',
   'activity'
 ] as const

@@ -22,6 +22,7 @@ import {
   EyeOff,
   FileText,
   HardDrive,
+  Laptop,
   Library,
   Loader2,
   MessageSquare,
@@ -633,10 +634,10 @@ export function DashboardWorkspace({
             onClick: () => onNavigateView('documents')
           },
           {
-            id: 'qa_agent',
-            title: 'Create AI Agent',
-            subtitle: 'Custom role, tools & knowledge',
-            icon: Bot,
+            id: 'qa_desktop_agents',
+            title: 'Desktop App (Agents)',
+            subtitle: 'Agentic IDE & coding models',
+            icon: Laptop,
             onClick: () => onNavigateView('agents')
           },
           {
@@ -1597,8 +1598,8 @@ export function DashboardWorkspace({
                 className="inline-flex h-8 items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] text-[var(--fg-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)] cursor-pointer"
                 style={{ borderRadius: 'var(--radius-sm)' }}
               >
-                <Bot className="h-3.5 w-3.5" />
-                Create an AI agent
+                <Laptop className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Desktop App (Agents &amp; Coding)
               </button>
             </div>
           </div>
@@ -1819,8 +1820,6 @@ function renderActivityIcon(kind: ActivityEventItem['kind']) {
       return <PlugZap className="h-3.25 w-3.25" />
     case 'document.uploaded':
       return <FileText className="h-3.25 w-3.25" />
-    case 'agent.created':
-      return <Bot className="h-3.25 w-3.25" />
     case 'comparison.completed':
       return <Columns2 className="h-3.25 w-3.25" />
     case 'api.usage':

@@ -15,7 +15,6 @@ export type VaultKind =
   | 'settings'
   | 'folder'
   | 'prompt'
-  | 'agent'
   | 'comparison'
   | 'activity'
 
@@ -39,27 +38,12 @@ export interface ConversationItem {
   id: string
   title: string
   folderId?: string | null
-  agentId?: string | null
   systemPrompt?: string
   providerId: string | null
   modelId: string | null
   pinned?: boolean
   archived?: boolean
   ephemeral?: boolean
-  createdAt: number
-  updatedAt: number
-}
-
-export interface AgentProfileItem {
-  id: string
-  name: string
-  role: string
-  instructions: string
-  providerId: string | null
-  modelId: string | null
-  temperature: number
-  webSearchEnabled: boolean
-  documentIds: string[]
   createdAt: number
   updatedAt: number
 }
@@ -97,7 +81,6 @@ export type ActivityEventKind =
   | 'provider.updated'
   | 'provider.tested'
   | 'document.uploaded'
-  | 'agent.created'
   | 'comparison.completed'
   | 'api.usage'
 

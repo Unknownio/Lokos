@@ -33,7 +33,7 @@ import {
 } from 'lucide-react'
 import Link from 'next/link'
 import { useMemo, useRef, useState } from 'react'
-import type { AgentProfileItem, ConversationItem, FolderItem } from '@/lib/client-vault'
+import type { ConversationItem, FolderItem } from '@/lib/client-vault'
 import { LokosLogo } from './ProviderLogo'
 
 export type ActiveWorkspaceView =
@@ -57,7 +57,6 @@ export function WorkspaceSidebar({
   activeView,
   conversations,
   folders,
-  agentsCount = 0,
   documentsCount = 0,
   modelsCount = 0,
   activeConvId,
@@ -92,7 +91,6 @@ export function WorkspaceSidebar({
   activeView: ActiveWorkspaceView
   conversations: ConversationItem[]
   folders: FolderItem[]
-  agentsCount?: number
   documentsCount?: number
   modelsCount?: number
   activeConvId: string | null
@@ -163,7 +161,7 @@ export function WorkspaceSidebar({
     id: ActiveWorkspaceView
     label: string
     shortcut?: string
-    badge?: number
+    badge?: number | string
     icon: React.ComponentType<{ className?: string }>
     group: 'workspace' | 'capabilities'
   }[] = useMemo(
@@ -202,13 +200,6 @@ export function WorkspaceSidebar({
         group: 'capabilities'
       },
       {
-        id: 'agents',
-        label: 'AI Agents',
-        badge: agentsCount || undefined,
-        icon: Bot,
-        group: 'capabilities'
-      },
-      {
         id: 'documents',
         label: labels.documents,
         badge: documentsCount || undefined,
@@ -233,10 +224,16 @@ export function WorkspaceSidebar({
         label: labels.memory,
         icon: Brain,
         group: 'capabilities'
+      },
+      {
+        id: 'agents',
+        label: 'AI Agents',
+        badge: 'APP',
+        icon: Bot,
+        group: 'capabilities'
       }
     ],
     [
-      agentsCount,
       documentsCount,
       folders.length,
       labels.documents,
@@ -503,8 +500,15 @@ export function WorkspaceSidebar({
           />
           <span className="truncate">{item.label}</span>
         </span>
-        {typeof item.badge === 'number' && item.badge > 0 && (
-          <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.25 font-mono text-[10px] text-[var(--fg-muted)]">
+        {item.badge !== undefined && item.badge !== 0 && (
+          <span
+            className={clsx(
+              'rounded px-1.5 py-0.25 font-mono text-[10px]',
+              item.badge === 'APP'
+                ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
+                : 'bg-[var(--bg-surface)] text-[var(--fg-muted)]'
+            )}
+          >
             {item.badge}
           </span>
         )}
@@ -1100,5 +1104,3 @@ export function WorkspaceSidebar({
     </>
   )
 }
-
-export type { AgentProfileItem }

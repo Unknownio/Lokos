@@ -279,10 +279,10 @@ const FEATURES = [
   },
   {
     icon: Bot,
-    badge: 'MCP + Desktop IDE',
-    title: 'AI agents and tool calling',
+    badge: 'Desktop App Exclusive',
+    title: 'AI agents & coding models (Desktop App)',
     description:
-      'Pair live HTTP Model Context Protocol web search in the browser with full local codebase engineering, terminal tools, and screen co-pilot on Lokos Desktop.'
+      'Lokos Web is dedicated to fast multi-model chatting—download Lokos Desktop for autonomous AI agents, dedicated coding models, file creation, and terminal tools.'
   },
   {
     icon: FileText,

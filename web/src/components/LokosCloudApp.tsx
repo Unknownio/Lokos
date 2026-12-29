@@ -47,7 +47,6 @@ import {
   WorkspaceDataStore,
   type ActivityEventItem,
   type ActivityEventKind,
-  type AgentProfileItem,
   type AttachmentItem,
   type CloudSettings,
   type ComparisonRunItem,
@@ -87,9 +86,9 @@ import {
   type SettingsTabId
 } from './SettingsWorkspace'
 import {
-  AgentsWorkspaceView,
   AnalyticsWorkspaceView,
   ConversationsLibraryView,
+  DesktopOnlyAgentsView,
   ModelComparisonView,
   ModelLibraryView
 } from './WorkspaceFeatureViews'
@@ -273,7 +272,6 @@ export function LokosCloudApp({
   const [messages, setMessages] = useState<MessageItem[]>([])
   const [documents, setDocuments] = useState<DocumentItem[]>([])
   const [memories, setMemories] = useState<MemoryItem[]>([])
-  const [agents, setAgents] = useState<AgentProfileItem[]>([])
   const [comparisons, setComparisons] = useState<ComparisonRunItem[]>([])
   const [activities, setActivities] = useState<ActivityEventItem[]>([])
   const [quota, setQuota] = useState({ usedBytes: 0, quotaBytes: 50 * 1024 * 1024 })
@@ -380,7 +378,6 @@ export function LokosCloudApp({
     setMessages(v.list<MessageItem>('message'))
     setDocuments(v.list<DocumentItem>('document'))
     setMemories(v.list<MemoryItem>('memory'))
-    setAgents(v.list<AgentProfileItem>('agent'))
     setComparisons(v.list<ComparisonRunItem>('comparison'))
     setActivities(v.list<ActivityEventItem>('activity'))
     const st = v.getSettings()
@@ -716,7 +713,6 @@ export function LokosCloudApp({
     setMessages([])
     setDocuments([])
     setMemories([])
-    setAgents([])
     setComparisons([])
     setActivities([])
     router.replace('/signin')
@@ -1356,7 +1352,6 @@ export function LokosCloudApp({
         conversations={conversations}
         folders={folders}
         models={models}
-        agents={agents}
         documents={documents}
         onClose={() => setGlobalSearchOpen(false)}
         onNavigateView={(next) => {
@@ -1380,28 +1375,6 @@ export function LokosCloudApp({
           setActiveConvId(null)
           setView('chat')
         }}
-        onStartChatWithAgent={(agent) => {
-          if (agent.providerId && agent.modelId) {
-            setSelectedProviderId(agent.providerId)
-            setSelectedModelId(agent.modelId)
-          }
-          setDraftSystemPrompt(agent.instructions)
-          setWebSearchActive(agent.webSearchEnabled)
-          const agentDocs = documents.filter((d) => agent.documentIds.includes(d.id))
-          if (agentDocs.length > 0) {
-            setAttachments(
-              agentDocs.map((d) => ({
-                name: d.name,
-                mimeType: d.mimeType,
-                kind: 'text',
-                data: d.content
-              }))
-            )
-          }
-          setActiveConvId(null)
-          setView('chat')
-          notify(`Agent "${agent.name}" loaded into chat`)
-        }}
         onOpenDocument={(doc) => {
           setEditingDoc(doc)
           setDocName(doc.name)
@@ -1424,7 +1397,6 @@ export function LokosCloudApp({
         activeView={view}
         conversations={conversations}
         folders={folders}
-        agentsCount={agents.length}
         documentsCount={documents.length}
         modelsCount={models.length}
         activeConvId={activeConvId}
@@ -1550,7 +1522,6 @@ export function LokosCloudApp({
             setView('chat')
           }}
           onNewComparison={() => setView('compare')}
-          onNewAgent={() => setView('agents')}
           onUploadDocument={() => setView('documents')}
           onNewProject={() => setView('projects')}
           onAddProvider={() => {
@@ -1982,49 +1953,12 @@ export function LokosCloudApp({
               />
             )}
 
-            {/* ==================== AI AGENTS WORKSPACE ==================== */}
+            {/* ==================== DESKTOP-ONLY AGENTIC MODE SHOWCASE ==================== */}
             {view === 'agents' && (
-              <AgentsWorkspaceView
-                agents={agents}
-                models={models}
-                documents={documents}
-                onSaveAgent={async (agent, isNew) => {
-                  await store.put('agent', agent)
-                  refreshFromStore(store)
-                  notify(isNew ? `Created agent "${agent.name}"` : `Updated "${agent.name}"`)
-                  if (isNew) {
-                    void recordActivity(
-                      'agent.created',
-                      `AI agent created: ${agent.name}`,
-                      agent.role
-                    )
-                  }
-                }}
-                onDeleteAgent={async (id) => {
-                  await store.remove(id, 'agent')
-                  refreshFromStore(store)
-                }}
-                onStartAgentChat={(agent) => {
-                  if (agent.providerId && agent.modelId) {
-                    setSelectedProviderId(agent.providerId)
-                    setSelectedModelId(agent.modelId)
-                  }
-                  setDraftSystemPrompt(agent.instructions)
-                  setWebSearchActive(agent.webSearchEnabled)
-                  const agentDocs = documents.filter((d) => agent.documentIds.includes(d.id))
-                  if (agentDocs.length > 0) {
-                    setAttachments(
-                      agentDocs.map((d) => ({
-                        name: d.name,
-                        mimeType: d.mimeType,
-                        kind: 'text',
-                        data: d.content
-                      }))
-                    )
-                  }
+              <DesktopOnlyAgentsView
+                onReturnToChat={() => {
                   setActiveConvId(null)
                   setView('chat')
-                  notify(`Ready to chat with ${agent.name}`)
                 }}
               />
             )}

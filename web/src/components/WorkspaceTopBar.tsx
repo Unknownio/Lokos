@@ -32,7 +32,6 @@ import Link from 'next/link'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   ActivityEventItem,
-  AgentProfileItem,
   ConversationItem,
   DocumentItem,
   FolderItem,
@@ -60,7 +59,7 @@ const VIEW_TITLES: Record<ActiveWorkspaceView, { section: string; title: string 
   pinned: { section: 'Conversations', title: 'Pinned Conversations' },
   projects: { section: 'Workspace', title: 'Projects & Workspaces' },
   compare: { section: 'Platform', title: 'Model Comparison' },
-  agents: { section: 'Platform', title: 'AI Agents' },
+  agents: { section: 'Desktop Exclusive', title: 'AI Agents (Desktop App Only)' },
   documents: { section: 'Platform', title: 'Documents' },
   memory: { section: 'Platform', title: 'Cross-Model Memory' },
   analytics: { section: 'Platform', title: 'Usage Analytics' },
@@ -86,7 +85,6 @@ export function WorkspaceTopBar({
   onOpenGlobalSearch,
   onNewChat,
   onNewComparison,
-  onNewAgent,
   onUploadDocument,
   onNewProject,
   onAddProvider,
@@ -114,7 +112,6 @@ export function WorkspaceTopBar({
   onOpenGlobalSearch: () => void
   onNewChat: () => void
   onNewComparison: () => void
-  onNewAgent: () => void
   onUploadDocument: () => void
   onNewProject: () => void
   onAddProvider: () => void
@@ -310,17 +307,6 @@ export function WorkspaceTopBar({
               >
                 <Columns2 className="h-3.5 w-3.5 text-[var(--accent)]" />
                 Compare Models
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setQuickCreateOpen(false)
-                  onNewAgent()
-                }}
-                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
-              >
-                <Bot className="h-3.5 w-3.5 text-[var(--accent)]" />
-                Create AI Agent
               </button>
               <button
                 type="button"
@@ -631,14 +617,12 @@ export function GlobalSearchPalette({
   conversations,
   folders,
   models,
-  agents,
   documents,
   onClose,
   onNavigateView,
   onNewChat,
   onSelectConversation,
   onStartChatWithModel,
-  onStartChatWithAgent,
   onOpenDocument,
   onOpenProvidersSettings
 }: {
@@ -646,14 +630,12 @@ export function GlobalSearchPalette({
   conversations: ConversationItem[]
   folders: FolderItem[]
   models: CloudModelDTO[]
-  agents: AgentProfileItem[]
   documents: DocumentItem[]
   onClose: () => void
   onNavigateView: (view: ActiveWorkspaceView) => void
   onNewChat: () => void
   onSelectConversation: (id: string) => void
   onStartChatWithModel: (providerId: string, modelId: string) => void
-  onStartChatWithAgent: (agent: AgentProfileItem) => void
   onOpenDocument: (doc: DocumentItem) => void
   onOpenProvidersSettings: () => void
 }) {
@@ -709,10 +691,10 @@ export function GlobalSearchPalette({
         run: () => onNavigateView('compare')
       },
       {
-        id: 'cmd_agents',
-        title: 'Open AI Agents',
-        subtitle: 'Custom Assistants & Workflows',
-        icon: <Bot className="h-3.75 w-3.75 text-[var(--fg-secondary)]" />,
+        id: 'cmd_agents_desktop',
+        title: 'AI Agents & Agentic Coding (Desktop App Only)',
+        subtitle: 'Download Lokos Desktop · Web is strictly for chatting',
+        icon: <Bot className="h-3.75 w-3.75 text-[var(--accent)]" />,
         run: () => onNavigateView('agents')
       },
       {
@@ -768,19 +750,6 @@ export function GlobalSearchPalette({
       }
     }
 
-    for (const a of agents) {
-      if (!q || a.name.toLowerCase().includes(q) || a.role.toLowerCase().includes(q)) {
-        items.push({
-          id: `agent_${a.id}`,
-          group: 'AI Agents',
-          title: a.name,
-          subtitle: a.role,
-          icon: <Bot className="h-3.75 w-3.75 text-[var(--accent)]" />,
-          onSelect: () => onStartChatWithAgent(a)
-        })
-      }
-    }
-
     for (const m of models.slice(0, q ? 30 : 6)) {
       if (
         !q ||
@@ -827,7 +796,6 @@ export function GlobalSearchPalette({
 
     return items.slice(0, 24)
   }, [
-    agents,
     conversations,
     documents,
     folders,
@@ -837,7 +805,6 @@ export function GlobalSearchPalette({
     onOpenDocument,
     onOpenProvidersSettings,
     onSelectConversation,
-    onStartChatWithAgent,
     onStartChatWithModel,
     query
   ])

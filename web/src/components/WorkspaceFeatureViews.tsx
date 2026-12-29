@@ -31,13 +31,11 @@ import {
 import { useMemo, useRef, useState } from 'react'
 import type { StreamProxyEvent } from '@/lib/chat-proxy'
 import type {
-  AgentProfileItem,
   CloudSettings,
   ComparisonRunItem,
   ComparisonTargetResult,
   ConversationItem,
   DashboardDateRange,
-  DocumentItem,
   FolderItem,
   MessageItem
 } from '@/lib/client-vault'
@@ -1010,390 +1008,93 @@ export function ModelComparisonView({
 }
 
 /* ============================================================================
-   3. AI AGENTS WORKSPACE (Custom Assistants with Role, Model, Tools & Docs)
+   3. DESKTOP-EXCLUSIVE AGENTIC WORKSPACE SHOWCASE (Web is strictly for chatting)
    ============================================================================ */
 
-export function AgentsWorkspaceView({
-  agents,
-  models,
-  documents,
-  onSaveAgent,
-  onDeleteAgent,
-  onStartAgentChat
+export function DesktopOnlyAgentsView({
+  onReturnToChat
 }: {
-  agents: AgentProfileItem[]
-  models: CloudModelDTO[]
-  documents: DocumentItem[]
-  onSaveAgent: (agent: AgentProfileItem, isNew: boolean) => Promise<void>
-  onDeleteAgent: (id: string) => Promise<void>
-  onStartAgentChat: (agent: AgentProfileItem) => void
+  onReturnToChat: () => void
 }) {
-  const [editing, setEditing] = useState<AgentProfileItem | null>(null)
-  const [isNewFlag, setIsNewFlag] = useState(false)
-
-  const openCreate = (template?: Partial<AgentProfileItem>) => {
-    const now = Date.now()
-    const defaultModel = models[0]
-    setIsNewFlag(true)
-    setEditing({
-      id: makeId('agt'),
-      name: template?.name ?? '',
-      role: template?.role ?? '',
-      instructions: template?.instructions ?? '',
-      providerId: defaultModel?.providerId ?? null,
-      modelId: defaultModel?.modelId ?? null,
-      temperature: template?.temperature ?? 0.4,
-      webSearchEnabled: template?.webSearchEnabled ?? false,
-      documentIds: template?.documentIds ?? [],
-      createdAt: now,
-      updatedAt: now
-    })
-  }
-
   return (
-    <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-7">
-      <div className="mx-auto max-w-5xl space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-[18px] font-semibold text-[var(--fg-primary)]">AI Agents</h2>
-            <p className="text-[12.5px] text-[var(--fg-muted)]">
-              Build specialized AI assistants with custom instructions, preferred models, live MCP
-              web search, and attached reference documents.
-            </p>
+    <div className="flex-1 overflow-y-auto px-4 py-10 sm:px-7">
+      <div className="mx-auto max-w-3xl space-y-6">
+        <div
+          className="border border-[var(--border-strong)] bg-[var(--bg-surface)]/70 p-6 sm:p-8"
+          style={{ borderRadius: 'var(--radius-xl)' }}
+        >
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.75 py-0.75 font-mono text-[10.5px] font-semibold text-[var(--accent)]">
+            <Laptop className="h-3.25 w-3.25" />
+            <span>DESKTOP APP EXCLUSIVE</span>
           </div>
-          <button
-            type="button"
-            onClick={() => openCreate()}
-            className="inline-flex h-8 items-center gap-1.5 bg-[var(--accent)] px-3.5 text-[12px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] cursor-pointer"
-            style={{ borderRadius: 'var(--radius-sm)' }}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Create Agent
-          </button>
-        </div>
 
-        {/* Agent Builder Form */}
-        {editing && (
-          <div
-            className="space-y-3.5 border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5"
-            style={{ borderRadius: 'var(--radius-lg)' }}
-          >
-            <div className="text-[14px] font-semibold text-[var(--fg-primary)]">
-              {isNewFlag ? 'New AI Agent' : `Edit ${editing.name}`}
-            </div>
+          <h2 className="mt-3 text-[22px] font-semibold tracking-tight text-[var(--fg-primary)]">
+            Agentic Mode &amp; Coding Models Live in Lokos Desktop
+          </h2>
+          <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--fg-secondary)]">
+            Lokos Web is purpose-built strictly for fast, lightweight, end-to-end encrypted AI
+            chatting from any browser. Autonomous AI Agents, dedicated coding models, and full
+            local engineering tools are exclusively available in the{' '}
+            <strong className="text-[var(--fg-primary)]">Lokos Desktop App</strong>.
+          </p>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
-                  Agent Name
-                </label>
-                <input
-                  value={editing.name}
-                  onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                  placeholder="e.g. Systems Architect"
-                  className="h-8.5 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[12.5px] outline-none focus:border-[var(--accent)]"
-                  style={{ borderRadius: 'var(--radius-sm)' }}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
-                  Role / Specialty
-                </label>
-                <input
-                  value={editing.role}
-                  onChange={(e) => setEditing({ ...editing, role: e.target.value })}
-                  placeholder="e.g. Distributed systems & Postgres reviewer"
-                  className="h-8.5 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[12.5px] outline-none focus:border-[var(--accent)]"
-                  style={{ borderRadius: 'var(--radius-sm)' }}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
-                System Instructions
-              </label>
-              <textarea
-                rows={4}
-                value={editing.instructions}
-                onChange={(e) => setEditing({ ...editing, instructions: e.target.value })}
-                placeholder="Define how this agent reasons, formats output, and handles constraints…"
-                className="w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[12.5px] outline-none focus:border-[var(--accent)]"
-                style={{ borderRadius: 'var(--radius-sm)' }}
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
-                  Preferred Model
-                </label>
-                <select
-                  value={
-                    editing.providerId && editing.modelId
-                      ? `${editing.providerId}::${editing.modelId}`
-                      : ''
-                  }
-                  onChange={(e) => {
-                    if (!e.target.value) {
-                      setEditing({ ...editing, providerId: null, modelId: null })
-                      return
-                    }
-                    const [pid, ...rest] = e.target.value.split('::')
-                    setEditing({
-                      ...editing,
-                      providerId: pid ?? null,
-                      modelId: rest.join('::')
-                    })
-                  }}
-                  className="h-8.5 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12px] outline-none"
-                  style={{ borderRadius: 'var(--radius-sm)' }}
-                >
-                  <option value="">Workspace active model</option>
-                  {models.map((m) => (
-                    <option key={modelKey(m)} value={modelKey(m)}>
-                      {m.displayName} ({m.providerName})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11.5px] text-[var(--fg-secondary)]">
-                  Temperature ({editing.temperature.toFixed(1)})
-                </label>
-                <input
-                  type="range"
-                  min={0}
-                  max={1.5}
-                  step={0.1}
-                  value={editing.temperature}
-                  onChange={(e) =>
-                    setEditing({ ...editing, temperature: Number(e.target.value) })
-                  }
-                  className="mt-2 w-full accent-[var(--accent)]"
-                />
-              </div>
-
-              <div className="flex items-end pb-1">
-                <label className="inline-flex items-center gap-2 text-[12px] text-[var(--fg-primary)] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editing.webSearchEnabled}
-                    onChange={(e) =>
-                      setEditing({ ...editing, webSearchEnabled: e.target.checked })
-                    }
-                    className="h-4 w-4 accent-[var(--accent)]"
-                  />
-                  <span>Enable live MCP web search</span>
-                </label>
-              </div>
-            </div>
-
-            {documents.length > 0 && (
-              <div>
-                <div className="mb-1 text-[11.5px] text-[var(--fg-secondary)]">
-                  Reference Documents ({editing.documentIds.length} attached)
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {documents.map((doc) => {
-                    const checked = editing.documentIds.includes(doc.id)
-                    return (
-                      <button
-                        key={doc.id}
-                        type="button"
-                        onClick={() =>
-                          setEditing({
-                            ...editing,
-                            documentIds: checked
-                              ? editing.documentIds.filter((x) => x !== doc.id)
-                              : [...editing.documentIds, doc.id]
-                          })
-                        }
-                        className={clsx(
-                          'inline-flex items-center gap-1 rounded border px-2 py-1 text-[11.5px] cursor-pointer',
-                          checked
-                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                            : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--fg-muted)]'
-                        )}
-                      >
-                        <FileText className="h-3 w-3" />
-                        <span>{doc.name}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditing(null)}
-                className="h-8 border border-[var(--border-subtle)] px-3 text-[12px] cursor-pointer"
-                style={{ borderRadius: 'var(--radius-sm)' }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={!editing.name.trim() || !editing.instructions.trim()}
-                onClick={async () => {
-                  await onSaveAgent(
-                    {
-                      ...editing,
-                      name: editing.name.trim(),
-                      role: editing.role.trim() || 'Custom AI Agent',
-                      instructions: editing.instructions.trim(),
-                      updatedAt: Date.now()
-                    },
-                    isNewFlag
-                  )
-                  setEditing(null)
-                }}
-                className="h-8 bg-[var(--accent)] px-4 text-[12px] font-medium text-[var(--accent-fg)] disabled:opacity-45 cursor-pointer"
-                style={{ borderRadius: 'var(--radius-sm)' }}
-              >
-                Save Agent
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Existing Agents or Quick Templates */}
-        {agents.length === 0 && !editing ? (
-          <div className="space-y-4">
-            <div
-              className="border border-dashed border-[var(--border-subtle)] py-10 text-center"
-              style={{ borderRadius: 'var(--radius-lg)' }}
-            >
-              <Bot className="mx-auto mb-2 h-6 w-6 text-[var(--fg-muted)] opacity-55" />
-              <div className="text-[13.5px] font-medium">No custom agents created yet</div>
-              <p className="mt-0.5 text-[12px] text-[var(--fg-muted)]">
-                Create one from scratch or start from a battle-tested engineering blueprint below.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {[
-                {
-                  name: 'Staff Code Reviewer',
-                  role: 'Security, types & edge-case auditor',
-                  instructions:
-                    'You are a Staff Software Engineer conducting a rigorous code review. Identify concrete bugs, race conditions, security flaws, and missing edge cases first, then provide clean drop-in fixes.'
-                },
-                {
-                  name: 'Research Synthesizer',
-                  role: 'Live web research & structured briefs',
-                  instructions:
-                    'Synthesize complex technical topics into crisp executive summaries, trade-off tables, and verifiable citations. Separate facts from assumptions.',
-                  webSearchEnabled: true
-                },
-                {
-                  name: 'SQL & Schema Architect',
-                  role: 'Postgres indexing & query tuning',
-                  instructions:
-                    'Design normalized, high-throughput PostgreSQL schemas and Drizzle/SQL migrations. Always analyze index selectivity, lock contention, and query plans.'
-                }
-              ].map((tpl) => (
-                <button
-                  key={tpl.name}
-                  type="button"
-                  onClick={() => openCreate(tpl)}
-                  className="flex flex-col justify-between border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 p-4 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer"
-                  style={{ borderRadius: 'var(--radius-lg)' }}
-                >
-                  <div>
-                    <div className="text-[13px] font-semibold text-[var(--fg-primary)]">
-                      {tpl.name}
-                    </div>
-                    <div className="mt-0.5 text-[11.5px] text-[var(--fg-muted)]">{tpl.role}</div>
-                  </div>
-                  <span className="mt-3 text-[11.5px] font-medium text-[var(--accent)]">
-                    Use Blueprint →
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {agents.map((a) => (
+          <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {[
+              {
+                title: 'Autonomous AI Agents & Tool Calling',
+                body: 'Multi-step agentic loops that plan, execute tools, inspect results, and iterate automatically.'
+              },
+              {
+                title: 'Full Coding & Large Model Catalog',
+                body: 'Unrestricted access to specialized coding models (Qwen Coder, Codestral, DeepSeek Coder, Codex) and 32B–671B flagships.'
+              },
+              {
+                title: 'Direct Project Files & Terminal IDE',
+                body: 'Attach real project folders on disk, create and edit source files directly, and run build & test commands.'
+              },
+              {
+                title: 'Local Runtimes & Stdio MCP Servers',
+                body: 'Zero-latency direct connections to local Ollama, LM Studio, and local stdio MCP tool servers.'
+              }
+            ].map((feat) => (
               <div
-                key={a.id}
-                className="flex flex-col justify-between border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 p-4"
+                key={feat.title}
+                className="border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/65 p-4"
                 style={{ borderRadius: 'var(--radius-lg)' }}
               >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent)]">
-                        <Bot className="h-4 w-4" />
-                      </div>
-                      <div>
-                        <div className="text-[13.5px] font-semibold text-[var(--fg-primary)]">
-                          {a.name}
-                        </div>
-                        <div className="text-[11.5px] text-[var(--fg-muted)]">{a.role}</div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsNewFlag(false)
-                          setEditing(a)
-                        }}
-                        className="rounded p-1 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void onDeleteAgent(a.id)}
-                        className="rounded p-1 text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <p className="mt-2.5 line-clamp-2 text-[12px] text-[var(--fg-secondary)]">
-                    {a.instructions}
-                  </p>
-
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--fg-muted)]">
-                    {a.modelId && (
-                      <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono">
-                        {a.modelId}
-                      </span>
-                    )}
-                    {a.webSearchEnabled && (
-                      <span className="inline-flex items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[var(--accent)]">
-                        <Globe className="h-2.75 w-2.75" /> Web Search
-                      </span>
-                    )}
-                    {a.documentIds.length > 0 && (
-                      <span className="rounded border border-[var(--border-hairline)] px-1.5 py-0.5">
-                        {a.documentIds.length} docs
-                      </span>
-                    )}
-                  </div>
+                <div className="text-[13px] font-semibold text-[var(--fg-primary)]">
+                  {feat.title}
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => onStartAgentChat(a)}
-                  className="mt-3.5 inline-flex h-8 w-full items-center justify-center gap-1.5 bg-[var(--accent)] text-[12px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] cursor-pointer"
-                  style={{ borderRadius: 'var(--radius-sm)' }}
-                >
-                  <MessageSquare className="h-3.5 w-3.5" />
-                  Start Chat with {a.name}
-                </button>
+                <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--fg-muted)]">
+                  {feat.body}
+                </p>
               </div>
             ))}
           </div>
-        )}
+
+          <div className="mt-6 flex flex-wrap items-center gap-2.5">
+            <a
+              href="https://github.com/Unknownio/Lokos/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-9 items-center gap-2 bg-[var(--accent)] px-4 text-[12.5px] font-medium text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
+              style={{ borderRadius: 'var(--radius-sm)' }}
+            >
+              <Download className="h-3.75 w-3.75" />
+              <span>Download Lokos Desktop App</span>
+            </a>
+
+            <button
+              type="button"
+              onClick={onReturnToChat}
+              className="inline-flex h-9 items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] font-medium text-[var(--fg-primary)] hover:border-[var(--border-strong)] cursor-pointer"
+              style={{ borderRadius: 'var(--radius-sm)' }}
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              <span>Continue Web Chatting</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   )
