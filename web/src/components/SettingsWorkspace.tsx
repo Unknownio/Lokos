@@ -43,8 +43,10 @@ import {
   DEFAULT_BASE_URLS,
   type CloudModelDTO,
   type CloudProviderKind,
-  type ProviderDTO
+  type ProviderDTO,
+  type WebModelPolicyDTO
 } from '@/lib/provider-types'
+import { AdminWebModelPolicyCard } from './AdminWebModelPolicyCard'
 import { ProviderLogo } from './ProviderLogo'
 
 export type SettingsTabId =
@@ -60,6 +62,7 @@ export interface AccountProfileSummary {
   username: string
   email?: string | null
   avatarDataUrl?: string | null
+  isAdmin?: boolean
   createdAt?: number
 }
 
@@ -233,6 +236,7 @@ export function SettingsWorkspace({
   settings,
   providers,
   models,
+  webModelPolicy = null,
   messages,
   logs,
   devices,
@@ -240,6 +244,7 @@ export function SettingsWorkspace({
   quotaBytes,
   onBackToChat,
   onUpdateSettings,
+  onWebModelPolicyUpdated,
   onUpdateAccountProfile,
   onDeleteAccount,
   onLogout,
@@ -259,6 +264,7 @@ export function SettingsWorkspace({
   settings: CloudSettings
   providers: ProviderDTO[]
   models: CloudModelDTO[]
+  webModelPolicy?: WebModelPolicyDTO | null
   messages: MessageItem[]
   logs: ClientLogEntry[]
   devices: DeviceSessionInfo[]
@@ -266,6 +272,7 @@ export function SettingsWorkspace({
   quotaBytes: number
   onBackToChat: () => void
   onUpdateSettings: (patch: Partial<CloudSettings>) => void
+  onWebModelPolicyUpdated?: (next: WebModelPolicyDTO) => void
   onUpdateAccountProfile: (patch: {
     username?: string
     email?: string | null
@@ -557,8 +564,13 @@ export function SettingsWorkspace({
                       </div>
                     )}
                     <div>
-                      <div className="text-[15px] font-semibold text-[var(--fg-primary)]">
-                        @{account.username}
+                      <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--fg-primary)]">
+                        <span>@{account.username}</span>
+                        {account.isAdmin && (
+                          <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.25 font-mono text-[10px] font-semibold text-[var(--accent)]">
+                            ADMIN
+                          </span>
+                        )}
                       </div>
                       <div className="text-[12px] text-[var(--fg-secondary)]">
                         {account.email || 'No email address configured'}
@@ -1107,6 +1119,16 @@ export function SettingsWorkspace({
                     the browser.
                   </p>
                 </div>
+
+                {/* Administrator Web Model Governance Card */}
+                {account.isAdmin && onWebModelPolicyUpdated && (
+                  <AdminWebModelPolicyCard
+                    providers={providers}
+                    openRouterFreeOnly={settings.openRouterFreeOnly}
+                    initialPolicy={webModelPolicy}
+                    onPolicySaved={onWebModelPolicyUpdated}
+                  />
+                )}
 
                 {/* Default Model & OpenRouter Free Filter */}
                 <div

@@ -2,6 +2,7 @@ import type { Db } from '@/db'
 import { DEFAULT_PARALLEL_SEARCH_MCP_URL, detectCurrentInfoQuery, searchViaMcp } from './mcp-http'
 import { getDecryptedProvider, type CloudProviderKind } from './provider-service'
 import { assertSafeUpstreamUrl, redactSecrets } from './ssrf'
+import { assertModelAllowedOnWeb, getWebModelPolicy } from './web-model-policy'
 
 export interface WireAttachment {
   name: string
@@ -126,6 +127,12 @@ export async function streamProviderChat(
   signal?: AbortSignal
 ): Promise<void> {
   const { row, apiKey } = await getDecryptedProvider(db, userId, input.providerId)
+  const policy = await getWebModelPolicy(db)
+  assertModelAllowedOnWeb(policy, {
+    providerId: row.id,
+    providerKind: row.kind,
+    modelId: input.modelId
+  })
   const base = row.baseUrl.replace(/\/+$/, '')
   const isDevLocal =
     process.env.NODE_ENV === 'development' &&

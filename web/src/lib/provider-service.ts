@@ -8,11 +8,14 @@ import { assertSafeUpstreamUrl, redactSecrets } from './ssrf'
 import {
   CLOUD_PROVIDER_KINDS,
   DEFAULT_BASE_URLS,
+  type AdminCatalogModelDTO,
   type CloudModelDTO,
   type CloudProviderKind,
   type KnownModelCapability,
-  type ProviderDTO
+  type ProviderDTO,
+  type WebModelPolicyMode
 } from './provider-types'
+import { filterModelsForWebPolicy, getWebModelPolicy } from './web-model-policy'
 
 export {
   CLOUD_PROVIDER_KINDS,
@@ -280,7 +283,7 @@ export async function deleteProvider(db: Db, userId: string, providerId: string)
 
 const DEPRECATED_GEMINI_RE = /gemini-(?:1\.0|1\.5|pro-vision)|bison|gecko|aqa|embedding|imagen|veo|tts/i
 
-export async function fetchProviderModels(
+async function fetchRawProviderCatalog(
   db: Db,
   userId: string,
   providerId: string,
@@ -444,4 +447,37 @@ export async function fetchProviderModels(
       redactSecrets((e as Error).message || 'Provider connection failed.', [apiKey])
     )
   }
+}
+
+export async function fetchProviderModelsWithPolicy(
+  db: Db,
+  userId: string,
+  providerId: string,
+  opts: { freeOnly?: boolean } = {}
+): Promise<{
+  models: CloudModelDTO[]
+  hiddenCodingCount: number
+  hiddenByPolicyCount: number
+  policyMode: WebModelPolicyMode
+  adminCatalog: AdminCatalogModelDTO[]
+}> {
+  const [rawModels, policy] = await Promise.all([
+    fetchRawProviderCatalog(db, userId, providerId, opts),
+    getWebModelPolicy(db)
+  ])
+  const filtered = filterModelsForWebPolicy(rawModels, policy)
+  return {
+    ...filtered,
+    policyMode: policy.mode
+  }
+}
+
+export async function fetchProviderModels(
+  db: Db,
+  userId: string,
+  providerId: string,
+  opts: { freeOnly?: boolean } = {}
+): Promise<CloudModelDTO[]> {
+  const res = await fetchProviderModelsWithPolicy(db, userId, providerId, opts)
+  return res.models
 }

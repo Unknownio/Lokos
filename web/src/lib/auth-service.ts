@@ -96,8 +96,25 @@ export interface PublicUser extends KdfParams {
   username: string
   email: string | null
   avatarDataUrl: string | null
+  isAdmin: boolean
   createdAt: number
   keyCheck: string | null
+}
+
+function isEnvConfiguredAdmin(username: string | null | undefined, email: string | null): boolean {
+  const adminUsers = (process.env.LOKOS_ADMIN_USERNAMES ?? '')
+    .split(',')
+    .map((s) => s.trim().replace(/^@+/, '').toLowerCase())
+    .filter(Boolean)
+  if (username && adminUsers.includes(username.toLowerCase())) return true
+
+  const adminEmails = (process.env.LOKOS_ADMIN_EMAILS ?? '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+  if (email && adminEmails.includes(email.toLowerCase())) return true
+
+  return false
 }
 
 let userColumnsEnsured = false
@@ -109,9 +126,11 @@ async function ensureUserColumns(db: Db): Promise<void> {
           ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "email_hash" text;
           ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "enc_email" text;
           ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "avatar_data_url" text;
+          ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "is_admin" boolean NOT NULL DEFAULT false;
           UPDATE "users" SET "username" = 'user_' || substr(replace("id", '-', ''), 1, 8) WHERE "username" IS NULL;
           CREATE UNIQUE INDEX IF NOT EXISTS "users_username_idx" ON "users" USING btree ("username");
-          CREATE UNIQUE INDEX IF NOT EXISTS "users_email_idx" ON "users" USING btree ("email_hash");`
+          CREATE UNIQUE INDEX IF NOT EXISTS "users_email_idx" ON "users" USING btree ("email_hash");
+          UPDATE "users" SET "is_admin" = true WHERE "id" = (SELECT "id" FROM "users" ORDER BY "created_at" ASC LIMIT 1) AND NOT EXISTS (SELECT 1 FROM "users" WHERE "is_admin" = true);`
     )
     userColumnsEnsured = true
   } catch {
@@ -132,16 +151,21 @@ function fallbackUsernameFromId(id: string): string {
   return `user_${id.replace(/-/g, '').slice(0, 8).toLowerCase()}`
 }
 
-const toPublic = (u: UserRow): PublicUser => ({
-  id: u.id,
-  username: u.username || fallbackUsernameFromId(u.id),
-  email: safeDecryptEmail(u.encEmail ?? null),
-  avatarDataUrl: u.avatarDataUrl ?? null,
-  createdAt: u.createdAt,
-  kdfSalt: u.kdfSalt,
-  kdfIterations: u.kdfIterations,
-  keyCheck: u.keyCheck
-})
+const toPublic = (u: UserRow): PublicUser => {
+  const email = safeDecryptEmail(u.encEmail ?? null)
+  const username = u.username || fallbackUsernameFromId(u.id)
+  return {
+    id: u.id,
+    username,
+    email,
+    avatarDataUrl: u.avatarDataUrl ?? null,
+    isAdmin: Boolean(u.isAdmin) || isEnvConfiguredAdmin(username, email),
+    createdAt: u.createdAt,
+    kdfSalt: u.kdfSalt,
+    kdfIterations: u.kdfIterations,
+    keyCheck: u.keyCheck
+  }
+}
 
 function assertStrongPassword(pw: string, minLen = MIN_PASSWORD_LENGTH): void {
   if (pw.length < minLen) {
@@ -341,6 +365,15 @@ export async function signup(
     encEmail = encryptSecret(cleanEmail)
   }
 
+  // First registered account on the platform automatically becomes the initial administrator
+  const existingAdminCheck = await db
+    .select({ id: users.id })
+    .from(users)
+    .limit(1)
+  const grantInitialAdmin =
+    existingAdminCheck.length === 0 ||
+    isEnvConfiguredAdmin(normalizedUsername, cleanEmail)
+
   const accountCode = generateAccountCode()
   const now = Date.now()
   const [row] = await db
@@ -352,6 +385,7 @@ export async function signup(
       emailHash,
       encEmail,
       avatarDataUrl: null,
+      isAdmin: grantInitialAdmin,
       pwHash: await hashPassword(input.password),
       kdfSalt: input.kdfSalt,
       kdfIterations: input.kdfIterations,

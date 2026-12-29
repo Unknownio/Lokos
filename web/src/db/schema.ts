@@ -33,6 +33,8 @@ export const users = pgTable(
     kdfIterations: integer('kdf_iterations').notNull().default(600000),
     /** E2E key-check blob (ciphertext of a known string) so the client can verify the derived key */
     keyCheck: text('key_check'),
+    /** Platform administrator flag (first registered account or env-configured admin) */
+    isAdmin: boolean('is_admin').notNull().default(false),
     failedLogins: integer('failed_logins').notNull().default(0),
     lockedUntil: ms('locked_until').notNull().default(0),
     createdAt: ms('created_at').notNull()
@@ -111,4 +113,14 @@ export type UserRow = typeof users.$inferSelect
 export type SessionRow = typeof sessions.$inferSelect
 export type ProviderKeyRow = typeof providerKeys.$inferSelect
 export type EncBlobRow = typeof encBlobs.$inferSelect
+
+/** Global platform governance settings configured by administrators (e.g. Web Model Visibility Policy). */
+export const platformSettings = pgTable('platform_settings', {
+  key: text('key').primaryKey(),
+  valueJson: text('value_json').notNull(),
+  updatedBy: text('updated_by'),
+  updatedAt: ms('updated_at').notNull()
+})
+
+export type PlatformSettingRow = typeof platformSettings.$inferSelect
 export const _sql = sql

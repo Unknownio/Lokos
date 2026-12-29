@@ -36,6 +36,22 @@ export interface ProviderDTO {
 
 export type KnownModelCapability = 'chat' | 'reasoning' | 'vision' | 'code'
 
+export type WebModelPolicyMode = 'small_only' | 'all' | 'specific'
+
+export type WebModelTier = 'small' | 'large' | 'coding_desktop_only'
+
+export interface WebModelPolicyDTO {
+  mode: WebModelPolicyMode
+  allowedModels: string[]
+  updatedAt: number
+}
+
+export interface AdminCatalogModelDTO extends CloudModelDTO {
+  tier: WebModelTier
+  allowedOnWeb: boolean
+  desktopOnlyCoding: boolean
+}
+
 export interface CloudModelDTO {
   providerId: string
   providerName: string

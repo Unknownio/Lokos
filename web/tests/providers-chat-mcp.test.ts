@@ -61,6 +61,11 @@ describe('Phase 4: SSRF Guard, Encrypted Providers, OpenRouter Free Filter, HTTP
           JSON.stringify({
             data: [
               {
+                id: 'qwen/qwen3-8b:free',
+                name: 'Qwen3 8B (Free)',
+                pricing: { prompt: '0', completion: '0' }
+              },
+              {
                 id: 'qwen/qwen3-coder:free',
                 name: 'Qwen3 Coder (Free)',
                 pricing: { prompt: '0', completion: '0' }
@@ -231,9 +236,12 @@ describe('Phase 4: SSRF Guard, Encrypted Providers, OpenRouter Free Filter, HTTP
     expect(freeModelsRes.status).toBe(200)
     const freeModels = (await freeModelsRes.json()) as {
       models: { modelId: string; isFree: boolean }[]
+      hiddenCodingCount: number
     }
+    // Coding model qwen3-coder:free is reserved for Desktop App; compact qwen3-8b:free loads on Web!
     expect(freeModels.models).toHaveLength(1)
-    expect(freeModels.models[0]?.modelId).toBe('qwen/qwen3-coder:free')
+    expect(freeModels.models[0]?.modelId).toBe('qwen/qwen3-8b:free')
+    expect(freeModels.hiddenCodingCount).toBe(1)
 
     // 3. Test HTTP MCP tool discovery endpoint
     const mcpRes = await mcpTestPost(
@@ -254,7 +262,7 @@ describe('Phase 4: SSRF Guard, Encrypted Providers, OpenRouter Free Filter, HTTP
         cookie,
         body: {
           providerId: provider.id,
-          modelId: 'qwen/qwen3-coder:free',
+          modelId: 'qwen/qwen3-8b:free',
           enableMcpSearch: true,
           mcpUrl: `${origin}/mcp`,
           messages: [{ role: 'user', content: 'What is the latest release news today in 2026?' }]

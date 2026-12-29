@@ -1,10 +1,12 @@
 'use client'
 
 import clsx from 'clsx'
-import { Check, ChevronDown, Cloud, HardDrive, Search, Settings, Star } from 'lucide-react'
+import { Check, ChevronDown, Cloud, HardDrive, Laptop, Search, Settings, Star } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { CloudModelDTO } from '@/lib/provider-service'
+import type { CloudModelDTO } from '@/lib/provider-types'
 import { ProviderLogo } from './ProviderLogo'
+
+const DESKTOP_RELEASES_URL = 'https://github.com/Unknownio/Lokos/releases'
 
 function formatCtx(ctx: number | null): string {
   if (!ctx || ctx <= 0) return ''
@@ -289,18 +291,35 @@ export function ModelSelectorPopover({
             )}
           </div>
 
-          <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/50 px-3 py-1.75 text-[11px] text-[var(--fg-muted)]">
-            <span>{models.length} available models</span>
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false)
-                onOpenProvidersSettings()
-              }}
-              className="text-[var(--accent)] hover:underline cursor-pointer"
-            >
-              Manage Providers →
-            </button>
+          <div className="space-y-1 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/50 px-3 py-2 text-[11px] text-[var(--fg-muted)]">
+            <div className="flex items-center justify-between">
+              <span>{models.length} Web models ready</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  onOpenProvidersSettings()
+                }}
+                className="text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                Manage Providers →
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[10.5px]">
+              <span className="inline-flex items-center gap-1 truncate">
+                <Laptop className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                <span>Coding &amp; large models run in Lokos Desktop</span>
+              </span>
+              <a
+                href={DESKTOP_RELEASES_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="shrink-0 font-medium text-[var(--accent)] hover:underline"
+              >
+                Get App ↗
+              </a>
+            </div>
           </div>
         </div>
       )}

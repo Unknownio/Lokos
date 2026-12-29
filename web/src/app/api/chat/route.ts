@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { getDb } from '@/db'
 import { streamProviderChat } from '@/lib/chat-proxy'
 import { errorResponse, rateLimit, readJson, requireUser } from '@/lib/http'
+import { getDecryptedProvider } from '@/lib/provider-service'
+import { assertModelAllowedOnWeb, getWebModelPolicy } from '@/lib/web-model-policy'
 
 // Vercel Fluid Compute supports 300s SSE streaming (Hobby plan without Fluid caps lower)
 export const maxDuration = 300
@@ -42,12 +44,25 @@ export async function POST(req: NextRequest) {
     rateLimit(req, 'chat', 60, 60_000)
     const { user } = await requireUser(req)
     const input = await readJson(req, chatBody)
+    const db = getDb()
+
+    // Enforce Web Model Policy (coding models = Desktop App only; large/specific per Admin policy)
+    const [{ row: provRow }, policy] = await Promise.all([
+      getDecryptedProvider(db, user.id, input.providerId),
+      getWebModelPolicy(db)
+    ])
+    assertModelAllowedOnWeb(policy, {
+      providerId: provRow.id,
+      providerKind: provRow.kind,
+      modelId: input.modelId
+    })
+
     const encoder = new TextEncoder()
 
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         await streamProviderChat(
-          getDb(),
+          db,
           user.id,
           input,
           (ev) => {

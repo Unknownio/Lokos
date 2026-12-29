@@ -15,12 +15,14 @@ import {
   Folder,
   FolderPlus,
   Globe,
+  Laptop,
   Loader2,
   MessageSquare,
   Pin,
   Play,
   Plus,
   Search,
+  ShieldCheck,
   Square,
   Star,
   Trash2,
@@ -39,7 +41,11 @@ import type {
   FolderItem,
   MessageItem
 } from '@/lib/client-vault'
-import type { CloudModelDTO, ProviderDTO } from '@/lib/provider-types'
+import type {
+  CloudModelDTO,
+  ProviderDTO,
+  WebModelPolicyDTO
+} from '@/lib/provider-types'
 import {
   computeWorkspaceAnalytics,
   formatCompactTokens,
@@ -1401,6 +1407,8 @@ export function ModelLibraryView({
   models,
   favoriteKeys,
   messages,
+  isAdmin = false,
+  webModelPolicy = null,
   onToggleFavorite,
   onStartChatWithModel,
   onCompareWithModel,
@@ -1409,6 +1417,8 @@ export function ModelLibraryView({
   models: CloudModelDTO[]
   favoriteKeys: string[]
   messages: MessageItem[]
+  isAdmin?: boolean
+  webModelPolicy?: WebModelPolicyDTO | null
   onToggleFavorite: (key: string) => void
   onStartChatWithModel: (providerId: string, modelId: string) => void
   onCompareWithModel: (key: string) => void
@@ -1476,8 +1486,58 @@ export function ModelLibraryView({
             style={{ borderRadius: 'var(--radius-sm)' }}
           >
             <Cpu className="h-3.5 w-3.5 text-[var(--accent)]" />
-            Configure Providers
+            {isAdmin ? 'Providers & Web Policy' : 'Configure Providers'}
           </button>
+        </div>
+
+        {/* Web Lightweight Policy & Desktop App Coding Models Notice */}
+        <div
+          className="flex flex-col justify-between gap-3 border border-[var(--border-subtle)] bg-[var(--bg-surface)]/65 px-4 py-3 sm:flex-row sm:items-center"
+          style={{ borderRadius: 'var(--radius-lg)' }}
+        >
+          <div className="flex items-start gap-2.5">
+            <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent)]">
+              <Laptop className="h-3.75 w-3.75" />
+            </div>
+            <div className="text-[12px]">
+              <div className="font-medium text-[var(--fg-primary)]">
+                {webModelPolicy?.mode === 'all'
+                  ? 'Showing all non-coding models · Dedicated coding models are Desktop App exclusive'
+                  : webModelPolicy?.mode === 'specific'
+                    ? 'Showing administrator-selected Web models · Full catalog & coding models in Desktop App'
+                    : 'Lightweight Web Catalog · Smaller models load by default'}
+              </div>
+              <p className="mt-0.5 text-[11.5px] text-[var(--fg-muted)]">
+                To keep Lokos Web fast and responsive, heavy models are avoided by default and
+                coding models are exclusively available in the{' '}
+                <strong className="text-[var(--fg-secondary)]">Lokos Desktop App</strong>.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2 self-end sm:self-center">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={onOpenProvidersSettings}
+                className="inline-flex h-7.5 items-center gap-1.25 border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 text-[11.5px] font-medium text-[var(--accent)] cursor-pointer"
+                style={{ borderRadius: 'var(--radius-sm)' }}
+              >
+                <ShieldCheck className="h-3.25 w-3.25" />
+                <span>Admin Policy</span>
+              </button>
+            )}
+            <a
+              href="https://github.com/Unknownio/Lokos/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-7.5 items-center gap-1.25 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--fg-primary)] hover:border-[var(--border-strong)]"
+              style={{ borderRadius: 'var(--radius-sm)' }}
+            >
+              <Download className="h-3 w-3 text-[var(--accent)]" />
+              <span>Desktop App</span>
+            </a>
+          </div>
         </div>
 
         {/* Filter Bar */}

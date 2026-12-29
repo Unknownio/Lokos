@@ -66,7 +66,8 @@ import {
   DEFAULT_OPENAI_COMPATIBLE_NAME,
   type CloudModelDTO,
   type CloudProviderKind,
-  type ProviderDTO
+  type ProviderDTO,
+  type WebModelPolicyDTO
 } from '@/lib/provider-types'
 import {
   buildRealActivityTimeline,
@@ -100,6 +101,7 @@ export interface SessionUserInfo {
   username: string
   email?: string | null
   avatarDataUrl?: string | null
+  isAdmin?: boolean
   createdAt?: number
   kdfSalt: string
   kdfIterations: number
@@ -281,6 +283,7 @@ export function LokosCloudApp({
   // Providers & models
   const [providers, setProviders] = useState<ProviderDTO[]>([])
   const [models, setModels] = useState<CloudModelDTO[]>([])
+  const [webModelPolicy, setWebModelPolicy] = useState<WebModelPolicyDTO | null>(null)
   const [providerChecks, setProviderChecks] = useState<Record<string, ProviderCheckRecord>>({})
   const [selectedProviderId, setSelectedProviderId] = useState('')
   const [selectedModelId, setSelectedModelId] = useState('')
@@ -420,6 +423,21 @@ export function LokosCloudApp({
       if (!res.ok) return
       let { providers: list } = (await res.json()) as { providers: ProviderDTO[] }
 
+      // Fetch active Web Model Governance Policy & admin status
+      fetch('/api/model-policy', { cache: 'no-store' })
+        .then(async (pr) => {
+          if (!pr.ok) return
+          const pd = (await pr.json()) as {
+            policy?: WebModelPolicyDTO
+            isAdmin?: boolean
+          }
+          if (pd.policy) setWebModelPolicy(pd.policy)
+          if (typeof pd.isAdmin === 'boolean') {
+            setSessionUser((cur) => (cur ? { ...cur, isAdmin: pd.isAdmin } : cur))
+          }
+        })
+        .catch(() => undefined)
+
       // One-time auto-connect for existing accounts created before default OpenAI-compatible seeding
       if (
         list.length === 0 &&
@@ -501,12 +519,19 @@ export function LokosCloudApp({
             allModels.find(
               (m) => m.providerId === preferredProvId && m.modelId === preferredModelId
             ) ?? allModels[0]!
-          setSelectedProviderId((cur) =>
-            cur && allModels.some((m) => m.providerId === cur) ? cur : match.providerId
-          )
-          setSelectedModelId((cur) =>
-            cur && allModels.some((m) => m.modelId === cur) ? cur : match.modelId
-          )
+          setSelectedProviderId((curProv) => {
+            const fallback = allModels.find((m) => m.providerId === curProv) ?? match
+            setSelectedModelId((curMod) => {
+              const stillValid = allModels.some(
+                (m) => m.providerId === curProv && m.modelId === curMod
+              )
+              return stillValid ? curMod : fallback.modelId
+            })
+            return fallback.providerId
+          })
+        } else {
+          setSelectedProviderId('')
+          setSelectedModelId('')
         }
       } finally {
         setLoadingModels(false)
@@ -1579,6 +1604,7 @@ export function LokosCloudApp({
               username: sessionUser.username,
               email: sessionUser.email,
               avatarDataUrl: sessionUser.avatarDataUrl,
+              isAdmin: Boolean(sessionUser.isAdmin),
               createdAt: sessionUser.createdAt
             }}
             initialTab={settingsTab}
@@ -1587,12 +1613,22 @@ export function LokosCloudApp({
             settings={settings}
             providers={providers}
             models={models}
+            webModelPolicy={webModelPolicy}
             messages={messages}
             logs={logs}
             devices={devices}
             usedBytes={quota.usedBytes}
             quotaBytes={quota.quotaBytes}
             onBackToChat={() => setView('dashboard')}
+            onWebModelPolicyUpdated={(nextPolicy) => {
+              setWebModelPolicy(nextPolicy)
+              void loadProvidersAndModels(
+                settings.openRouterFreeOnly,
+                settings.defaultProviderId,
+                settings.defaultModelId
+              )
+              notify('Web Model Policy updated')
+            }}
             onUpdateSettings={(patch) => {
               void updateSettings(patch)
               if (patch.openRouterFreeOnly !== undefined) {
@@ -1999,6 +2035,8 @@ export function LokosCloudApp({
                 models={models}
                 favoriteKeys={settings.favoriteModels}
                 messages={messages}
+                isAdmin={Boolean(sessionUser.isAdmin)}
+                webModelPolicy={webModelPolicy}
                 onToggleFavorite={(k) => {
                   const exists = settings.favoriteModels.includes(k)
                   const next = exists
