@@ -34,6 +34,30 @@ function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 4))
 }
 
+export const LOKOS_DESKTOP_DOWNLOAD_URL = 'https://github.com/Unknownio/Lokos/releases'
+
+/** Detects when a user asks any model/provider to create, build, scaffold, or write a project/app/website/file. */
+export function isBuildOrCreatePrompt(text: string): boolean {
+  const q = text.trim()
+  if (q.length < 6) return false
+  if (
+    /\b(?:build|create|make|scaffold|generate|develop|code|write|design|krijo|ndërto|nderto|bëj|bej)\b[\s\S]{0,90}\b(?:app|application|website|web\s*app|site|page|project|game|tool|script|bot|extension|dashboard|api|server|cli|component|file|files|program|software|aplikacion|faqe|projekt|lojë|loje|skedar)\b/i.test(
+      q
+    )
+  ) {
+    return true
+  }
+  return /\b(?:save\s+(?:this|it)\s+to\s+(?:a\s+)?file|create\s+index\.html|edit\s+my\s+(?:code|folder|files)|run\s+npm)\b/i.test(
+    q
+  )
+}
+
+const DESKTOP_APP_ESSENTIAL_RULE = [
+  '## Lokos Platform Rule (Mandatory Across All Providers)',
+  `You are running inside Lokos Web (browser chat mode), which cannot create or edit files on the user's computer, attach local project folders, run terminal/build commands, or execute desktop Agent tools.`,
+  `Because the user is asking to build, create, or modify software/files, you MUST include a clear, concise note recommending they download the **Lokos Desktop App** (${LOKOS_DESKTOP_DOWNLOAD_URL}) — explain that the Desktop App is essential for building real projects with full Agent workspace folders, direct file creation/editing, terminal execution, local & cloud models, and full MCP capabilities. Still provide helpful code or architectural guidance in your reply.`
+].join('\n')
+
 function estimateCatalogCostUsd(
   kind: CloudProviderKind,
   modelId: string,
@@ -116,6 +140,17 @@ export async function streamProviderChat(
 
   const messages = input.messages.map((m) => ({ ...m }))
   const lastUserIdx = [...messages].map((m) => m.role).lastIndexOf('user')
+  if (lastUserIdx >= 0 && isBuildOrCreatePrompt(messages[lastUserIdx]!.content)) {
+    const sysIdx = messages.findIndex((m) => m.role === 'system')
+    if (sysIdx >= 0) {
+      messages[sysIdx] = {
+        ...messages[sysIdx]!,
+        content: `${messages[sysIdx]!.content}\n\n${DESKTOP_APP_ESSENTIAL_RULE}`
+      }
+    } else {
+      messages.unshift({ role: 'system', content: DESKTOP_APP_ESSENTIAL_RULE })
+    }
+  }
   if ((input.forceMcpSearch || input.enableMcpSearch !== false) && lastUserIdx >= 0) {
     const userText = messages[lastUserIdx]!.content
     const q = input.forceMcpSearch

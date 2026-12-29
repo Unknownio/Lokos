@@ -13,6 +13,9 @@ export function cleanTextForSpeech(markdown: string): string {
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/<https?:\/\/[^>\s]+>/gi, ' ')
+    .replace(/\bhttps?:\/\/[^\s)\]>,"']+/gi, ' ')
+    .replace(/\(\s*\)/g, ' ')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/[*_~>#|]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -144,6 +147,9 @@ export function stableSpeakableMarkdown(raw: string): string {
   // Half-written markdown link or image: "[text", "[text](http://ex"
   const halfLink = /!?\[[^\]\n]*(?:\]\([^)\s]*)?$/.exec(s)
   if (halfLink) s = s.slice(0, halfLink.index)
+
+  // Half-streamed bare http/https URL token at the very end so TTS never pronounces "http" mid-token
+  s = s.replace(/\b(?:https?:\/\/\S*|https?:\/?\/?|http)$/i, '')
 
   return s
 }

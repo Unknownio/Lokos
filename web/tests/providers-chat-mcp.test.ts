@@ -334,4 +334,13 @@ describe('Phase 4: SSRF Guard, Encrypted Providers, OpenRouter Free Filter, HTTP
     expect(condensed).toContain('Cybersquatting Report 1 (2026-12-23)')
     expect(condensed).toContain('https://example.com/report-1')
   })
+
+  it('detects build/create requests across any provider and injects the mandatory Lokos Desktop App rule', async () => {
+    const { isBuildOrCreatePrompt, LOKOS_DESKTOP_DOWNLOAD_URL } = await import('@/lib/chat-proxy')
+    expect(isBuildOrCreatePrompt('Make me a website for my portfolio')).toBe(true)
+    expect(isBuildOrCreatePrompt('Build an app in React with authentication')).toBe(true)
+    expect(isBuildOrCreatePrompt('Krijo një faqe web për biznesin tim')).toBe(true)
+    expect(isBuildOrCreatePrompt('What is the capital of Albania?')).toBe(false)
+    expect(LOKOS_DESKTOP_DOWNLOAD_URL).toBe('https://github.com/Unknownio/Lokos/releases')
+  })
 })

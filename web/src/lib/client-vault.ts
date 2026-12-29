@@ -72,6 +72,7 @@ export interface MessageItem {
   temperature?: number | null
   streamed?: boolean
   usedMcpSearch?: boolean
+  stopped?: boolean
   requestId?: string | null
   feedback?: 'up' | 'down' | null
   ephemeral?: boolean

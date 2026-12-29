@@ -382,5 +382,13 @@ describe('Human Neural & Studio Text-to-Speech Service', () => {
     expect(s2.text).toContain('Here is the code:')
     expect(s2.text).toContain('Code snippet shown on screen.')
     expect(s2.text).toContain('Your page is ready to open in the browser!')
+
+    // Bare http/https URLs and URL-labeled links are skipped completely by TTS while preserving normal link text
+    const withUrls =
+      'Read the [official guide](https://example.com/docs/intro) or visit https://github.com/Unknownio/Lokos/releases (http://127.0.0.1:8080/api) for more details.'
+    const spokenWithoutUrls = cleanTextForSpeech(withUrls)
+    expect(spokenWithoutUrls).toContain('Read the official guide')
+    expect(spokenWithoutUrls).toContain('for more details.')
+    expect(spokenWithoutUrls).not.toMatch(/https?|github\.com|127\.0\.0\.1/i)
   })
 })

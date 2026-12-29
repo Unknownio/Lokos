@@ -11,6 +11,7 @@ import {
   FileText,
   Gauge,
   KeyRound,
+  Laptop,
   Loader2,
   Lock,
   Mail,
@@ -178,6 +179,16 @@ const CHAT_WIDTH_PX: Record<CloudSettings['chatWidth'], string> = {
   full: '100%'
 }
 
+const DESKTOP_RELEASES_URL = 'https://github.com/Unknownio/Lokos/releases'
+
+function hasBuildProjectIntent(text: string): boolean {
+  const q = text.trim()
+  if (q.length < 6) return false
+  return /\b(?:build|create|make|scaffold|generate|develop|code|write|design|krijo|ndërto|nderto|bëj|bej)\b[\s\S]{0,90}\b(?:app|application|website|web\s*app|site|page|project|game|tool|script|bot|extension|dashboard|api|server|cli|component|file|files|program|software|aplikacion|faqe|projekt|lojë|loje|skedar)\b/i.test(
+    q
+  )
+}
+
 function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`
 }
@@ -254,6 +265,7 @@ export function LokosCloudApp() {
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null)
   const [touchNerdMsgId, setTouchNerdMsgId] = useState<string | null>(null)
+  const [dismissedDesktopCtaConvId, setDismissedDesktopCtaConvId] = useState<string | null>(null)
 
   // Inline user message edit state
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
@@ -685,7 +697,15 @@ export function LokosCloudApp() {
     const clean = text
       .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi, '')
       .replace(/```[\s\S]*?```/g, ' code block ')
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/<https?:\/\/[^>\s]+>/gi, ' ')
+      .replace(/\bhttps?:\/\/[^\s)\]>,"']+/gi, ' ')
+      .replace(/\(\s*\)/g, ' ')
       .replace(/[#*_`>~]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!clean) return
     const utt = new SpeechSynthesisUtterance(clean)
     utt.rate = settings.ttsRate || 1.0
     utt.onend = () => setSpeakingMsgId(null)
@@ -844,6 +864,7 @@ export function LokosCloudApp() {
     pushLog('info', 'chat.request', `${selectedModelId} (${reqId})`)
 
     let full = ''
+    let firstChunkMs: number | null = null
     let doneMeta: StreamProxyEvent | null = null
     try {
       const res = await fetch('/api/chat', {
@@ -881,6 +902,7 @@ export function LokosCloudApp() {
           if (!line.startsWith('data:')) continue
           const ev = JSON.parse(line.slice(5)) as StreamProxyEvent
           if (ev.type === 'delta' && ev.text) {
+            if (firstChunkMs === null) firstChunkMs = Math.round(performance.now() - t0)
             full += ev.text
             tokenApprox += Math.max(1, Math.ceil(ev.text.length / 4))
             if (settings.streamResponses) {
@@ -920,7 +942,7 @@ export function LokosCloudApp() {
         outputTokens: doneMeta?.usage?.outputTokens ?? null,
         estimatedCostUsd: doneMeta?.usage?.estimatedCostUsd ?? null,
         latencyMs: doneMeta?.latencyMs ?? Math.round(performance.now() - t0),
-        firstTokenMs: doneMeta?.firstTokenMs ?? null,
+        firstTokenMs: doneMeta?.firstTokenMs ?? firstChunkMs,
         contextWindow: modelMeta?.contextWindow ?? null,
         temperature: settings.temperature,
         streamed: settings.streamResponses,
@@ -944,7 +966,45 @@ export function LokosCloudApp() {
       }
     } catch (err) {
       if ((err as Error).name === 'AbortError') {
-        pushLog('warn', 'chat.aborted', `Stopped generation (${reqId})`)
+        // Preserve everything generated up to the exact moment the user pressed Stop!
+        if (full.trim().length > 0) {
+          const hasUnclosedThink =
+            /<(think|thought)(?:\s[^>]*)?>/i.test(full) && !/<\/(think|thought)>/i.test(full)
+          const partialContent = hasUnclosedThink ? `${full}</think>` : full
+          const provObj = providers.find((p) => p.id === selectedProviderId)
+          const modelMeta = models.find(
+            (m) => m.providerId === selectedProviderId && m.modelId === selectedModelId
+          )
+          const approxIn = Math.max(1, Math.ceil(lastUser.content.length / 4))
+          const approxOut = Math.max(1, Math.ceil(partialContent.length / 4))
+          const partialMsg: MessageItem = {
+            id: uid('msg'),
+            conversationId: convId,
+            seq: (history[history.length - 1]?.seq ?? 0) + 1,
+            role: 'assistant',
+            content: partialContent,
+            providerId: selectedProviderId,
+            providerName: provObj?.name ?? null,
+            providerKind: provObj?.kind ?? null,
+            modelId: selectedModelId,
+            inputTokens: approxIn,
+            outputTokens: approxOut,
+            estimatedCostUsd: modelMeta?.isFree ? 0 : null,
+            latencyMs: Math.round(performance.now() - t0),
+            firstTokenMs: firstChunkMs,
+            contextWindow: modelMeta?.contextWindow ?? null,
+            temperature: settings.temperature,
+            streamed: settings.streamResponses,
+            stopped: true,
+            requestId: reqId,
+            feedback: null,
+            ephemeral: ephemeralOnly,
+            createdAt: Date.now()
+          }
+          await vault.put('message', partialMsg, { ephemeralOnly })
+          refreshFromVault(vault)
+        }
+        pushLog('warn', 'chat.stopped', `Stopped generation (${reqId}) — preserved partial output`)
       } else {
         pushLog('error', 'chat.error', (err as Error).message)
         notify((err as Error).message)
@@ -1649,6 +1709,19 @@ export function LokosCloudApp() {
                   </span>
                 )}
 
+                {/* Download Desktop App Link */}
+                <a
+                  href={DESKTOP_RELEASES_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Download Lokos Desktop for full Agent coding, file creation & local models"
+                  className="hidden h-7 items-center gap-1.25 border border-[var(--border-hairline)] px-2 text-[11.5px] text-[var(--fg-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] sm:inline-flex"
+                  style={{ borderRadius: 'var(--radius-sm)' }}
+                >
+                  <Download className="h-3 w-3 text-[var(--accent)]" />
+                  <span>Desktop App</span>
+                </a>
+
                 {/* Quick Nerd Mode Visibility Pill */}
                 <button
                   type="button"
@@ -1998,6 +2071,12 @@ export function LokosCloudApp() {
                               >
                                 <ThumbsDown className="h-3.5 w-3.5" />
                               </button>
+
+                              {m.stopped && (
+                                <span className="ml-1.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.25 text-[10px] text-[var(--fg-muted)]">
+                                  Stopped
+                                </span>
+                              )}
                             </div>
 
                             {/* ALWAYS-MOUNTED Nerd Mode Technical Metadata Component */}
@@ -2036,6 +2115,54 @@ export function LokosCloudApp() {
                         </div>
                       </article>
                     )}
+
+                    {/* Build / Create Project -> Download Lokos Desktop Callout */}
+                    {activeConvId &&
+                      dismissedDesktopCtaConvId !== activeConvId &&
+                      activeMessages.some(
+                        (m) => m.role === 'user' && hasBuildProjectIntent(m.content)
+                      ) && (
+                        <div
+                          className="animate-msg flex flex-col justify-between gap-3 border border-[var(--accent)]/35 bg-[var(--bg-surface)]/85 p-3.5 sm:flex-row sm:items-center"
+                          style={{ borderRadius: 'var(--radius-lg)' }}
+                        >
+                          <div className="flex items-start gap-2.75">
+                            <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent)]">
+                              <Laptop className="h-4 w-4" />
+                            </div>
+                            <div>
+                              <div className="text-[12.5px] font-semibold text-[var(--fg-primary)]">
+                                Building a project? Lokos Desktop is essential for full features
+                              </div>
+                              <p className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--fg-secondary)]">
+                                Download the desktop app to attach project folders, create &amp; edit
+                                files directly on disk, run terminal commands, and use full Agent
+                                &amp; MCP tools on any provider.
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-center">
+                            <a
+                              href={DESKTOP_RELEASES_URL}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex h-8 items-center gap-1.5 bg-[var(--accent)] px-3 text-[12px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+                              style={{ borderRadius: 'var(--radius-sm)' }}
+                            >
+                              <Download className="h-3.25 w-3.25" />
+                              <span>Download App</span>
+                            </a>
+                            <button
+                              type="button"
+                              aria-label="Dismiss banner"
+                              onClick={() => setDismissedDesktopCtaConvId(activeConvId)}
+                              className="rounded p-1 text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                     <div ref={bottomRef} />
                   </div>
