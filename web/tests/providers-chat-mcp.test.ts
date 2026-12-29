@@ -186,13 +186,15 @@ describe('Phase 4: SSRF Guard, Encrypted Providers, OpenRouter Free Filter, HTTP
     await new Promise<void>((resolve) => server.close(() => resolve()))
   })
 
-  it('blocks SSRF against metadata, private LAN, localhost, and non-HTTPS URLs', async () => {
+  it('allows both http:// and https:// public URLs while blocking SSRF against metadata, private LAN, localhost, and non-HTTP schemes', async () => {
     delete process.env.LOKOS_ALLOW_LOOPBACK_FOR_TESTS
-    await expect(assertSafeUpstreamUrl('http://api.openai.com/v1')).rejects.toThrow(/https/i)
-    await expect(assertSafeUpstreamUrl('https://169.254.169.254/latest/meta-data')).rejects.toThrow()
-    await expect(assertSafeUpstreamUrl('https://127.0.0.1:1234/v1')).rejects.toThrow()
-    await expect(assertSafeUpstreamUrl('https://192.168.1.50/v1')).rejects.toThrow()
-    await expect(assertSafeUpstreamUrl('https://localhost/v1')).rejects.toThrow()
+    await expect(assertSafeUpstreamUrl('http://93.184.216.34/v1')).resolves.toBeInstanceOf(URL)
+    await expect(assertSafeUpstreamUrl('https://93.184.216.34/v1')).resolves.toBeInstanceOf(URL)
+    await expect(assertSafeUpstreamUrl('ftp://93.184.216.34/v1')).rejects.toThrow(/http/i)
+    await expect(assertSafeUpstreamUrl('http://169.254.169.254/latest/meta-data')).rejects.toThrow()
+    await expect(assertSafeUpstreamUrl('http://127.0.0.1:1234/v1')).rejects.toThrow()
+    await expect(assertSafeUpstreamUrl('http://192.168.1.50/v1')).rejects.toThrow()
+    await expect(assertSafeUpstreamUrl('http://localhost/v1')).rejects.toThrow()
   })
 
   it('encrypts provider keys at rest, filters OpenRouter free models, runs HTTP MCP search, and streams SSE chat', async () => {
@@ -279,9 +281,16 @@ describe('Phase 4: SSRF Guard, Encrypted Providers, OpenRouter Free Filter, HTTP
     expect(patchRes.status).toBe(200)
 
     const listRes = await providersGet(makeReq('/api/providers', { cookie }))
-    expect(((await listRes.json()) as { providers: { name: string }[] }).providers[0]?.name).toBe(
-      'OpenRouter Updated'
-    )
+    const listedProviders = ((await listRes.json()) as {
+      providers: { name: string; baseUrl: string; kind: string }[]
+    }).providers
+    expect(
+      listedProviders.some(
+        (p) =>
+          p.kind === 'openai-compatible' && p.baseUrl === 'https://hello.tail9dbb.ts.net/v1'
+      )
+    ).toBe(true)
+    expect(listedProviders.some((p) => p.name === 'OpenRouter Updated')).toBe(true)
 
     const delRes = await providerDelete(
       makeReq(`/api/providers/${provider.id}`, { method: 'DELETE', cookie }),

@@ -36,8 +36,9 @@ export function isPrivateOrReservedIp(ip: string): boolean {
 }
 
 /**
- * Validates an outbound upstream URL against SSRF (blocks metadata IPs, localhost, LAN, non-HTTPS).
- * In tests targeting 127.0.0.1 mock servers, `LOKOS_ALLOW_LOOPBACK_FOR_TESTS=1` permits loopback HTTP.
+ * Validates an outbound upstream URL against SSRF (blocks metadata IPs, localhost, LAN, non-HTTP(S) schemes).
+ * Both `http://` and `https://` are permitted for public endpoints.
+ * In tests targeting 127.0.0.1 mock servers, `LOKOS_ALLOW_LOOPBACK_FOR_TESTS=1` permits loopback.
  */
 export async function assertSafeUpstreamUrl(rawUrl: string): Promise<URL> {
   let parsed: URL
@@ -50,8 +51,8 @@ export async function assertSafeUpstreamUrl(rawUrl: string): Promise<URL> {
   const allowTestLoopback =
     process.env.NODE_ENV === 'test' && process.env.LOKOS_ALLOW_LOOPBACK_FOR_TESTS === '1'
 
-  if (parsed.protocol !== 'https:' && !(allowTestLoopback && parsed.protocol === 'http:')) {
-    throw new SecurityPolicyError('Cloud mode requires an https:// endpoint URL.')
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new SecurityPolicyError('Endpoint URL must use http:// or https://.')
   }
   if (parsed.username || parsed.password) {
     throw new SecurityPolicyError('Credentials in URLs are not allowed.')

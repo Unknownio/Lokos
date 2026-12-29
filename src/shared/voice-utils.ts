@@ -3,18 +3,27 @@
  * Free of DOM and Node-specific APIs.
  */
 
+const EMOJI_SPEECH_STRIP_RE =
+  /(?:[0-9#*]\uFE0F?\u20E3|[\p{Extended_Pictographic}\p{Emoji_Presentation}\p{Emoji_Modifier}\p{Regional_Indicator}\u200D\uFE0E\uFE0F\u20E3\u{E0020}-\u{E007F}]+)/gu
+
+export function stripEmojisForSpeech(text: string): string {
+  return text.replace(EMOJI_SPEECH_STRIP_RE, ' ')
+}
+
 export function cleanTextForSpeech(markdown: string): string {
-  return markdown
-    .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?(?:<\/\1>|$)/gi, '')
-    .replace(/<(?:lokos_)?tool_call>[\s\S]*?<\/(?:lokos_)?tool_call>/gi, '')
-    .replace(/<memory_check>[\s\S]*?<\/memory_check>/gi, '')
-    .replace(/```(?:lokos_)?tool_call[\s\S]*?```/gi, ' ')
-    .replace(/```[\s\S]*?```/g, ' Code snippet shown on screen. ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/<https?:\/\/[^>\s]+>/gi, ' ')
-    .replace(/\bhttps?:\/\/[^\s)\]>,"']+/gi, ' ')
+  return stripEmojisForSpeech(
+    markdown
+      .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?(?:<\/\1>|$)/gi, '')
+      .replace(/<(?:lokos_)?tool_call>[\s\S]*?<\/(?:lokos_)?tool_call>/gi, '')
+      .replace(/<memory_check>[\s\S]*?<\/memory_check>/gi, '')
+      .replace(/```(?:lokos_)?tool_call[\s\S]*?```/gi, ' ')
+      .replace(/```[\s\S]*?```/g, ' Code snippet shown on screen. ')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/<https?:\/\/[^>\s]+>/gi, ' ')
+      .replace(/\bhttps?:\/\/[^\s)\]>,"']+/gi, ' ')
+  )
     .replace(/\(\s*\)/g, ' ')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/[*_~>#|]/g, ' ')

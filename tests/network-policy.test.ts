@@ -27,7 +27,7 @@ describe('Network destination policy', () => {
     expect(classifyAddress('2606:4700:4700::1111')).toBe('public')
   })
 
-  it('enforces localOnlyMode, allowLanEndpoints and HTTPS-for-public', () => {
+  it('enforces localOnlyMode and allowLanEndpoints while permitting both HTTP and HTTPS public endpoints', () => {
     // Link-local is always blocked
     expect(() =>
       assertAllowed(
@@ -46,14 +46,14 @@ describe('Network destination policy', () => {
       )
     ).toThrow(/Local-only mode/)
 
-    // Plain HTTP to public is blocked even when cloud is allowed
+    // Plain HTTP to public is allowed when localOnlyMode is false
     expect(() =>
       assertAllowed(
         'public',
         { protocol: 'http:', hostname: 'example.com', address: '93.184.216.34' },
         { localOnlyMode: false, allowLanEndpoints: true }
       )
-    ).toThrow(/unencrypted http/)
+    ).not.toThrow()
 
     // HTTPS to public succeeds when localOnlyMode is false
     expect(() =>

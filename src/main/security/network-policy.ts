@@ -148,7 +148,4 @@ export function assertAllowed(
   if (c === 'lan' && !settings.allowLanEndpoints) {
     throw new PolicyError(`Blocked: ${where} is on your local network. Enable "Allow LAN endpoints" in Settings → Network to use it.`)
   }
-  if (c === 'public' && ctx.protocol === 'http:') {
-    throw new PolicyError(`Blocked: ${where} is a public address reached over unencrypted http. Use https.`)
-  }
 }

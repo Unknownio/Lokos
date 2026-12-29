@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq, gt, lt, ne, sql } from 'drizzle-orm'
 import type { Db } from '@/db'
-import { encBlobs, sessions, users, type UserRow } from '@/db/schema'
+import { encBlobs, providerKeys, sessions, users, type UserRow } from '@/db/schema'
+import {
+  DEFAULT_OPENAI_COMPATIBLE_BASE_URL,
+  DEFAULT_OPENAI_COMPATIBLE_NAME
+} from '@/lib/provider-types'
 import {
   decryptSecret,
   encryptSecret,
@@ -136,6 +140,7 @@ export async function signup(
   }
 
   const accountCode = generateAccountCode()
+  const now = Date.now()
   const [row] = await db
     .insert(users)
     .values({
@@ -147,9 +152,23 @@ export async function signup(
       kdfSalt: input.kdfSalt,
       kdfIterations: input.kdfIterations,
       keyCheck: input.keyCheck,
-      createdAt: Date.now()
+      createdAt: now
     })
     .returning()
+
+  // Auto-connect default OpenAI-compatible gateway for every new account
+  await db.insert(providerKeys).values({
+    id: randomUUID(),
+    userId: row!.id,
+    kind: 'openai-compatible',
+    name: DEFAULT_OPENAI_COMPATIBLE_NAME,
+    baseUrl: DEFAULT_OPENAI_COMPATIBLE_BASE_URL,
+    enabled: true,
+    encKey: null,
+    createdAt: now,
+    updatedAt: now
+  })
+
   return { accountCode, user: toPublic(row!) }
 }
 

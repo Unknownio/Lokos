@@ -390,5 +390,11 @@ describe('Human Neural & Studio Text-to-Speech Service', () => {
     expect(spokenWithoutUrls).toContain('Read the official guide')
     expect(spokenWithoutUrls).toContain('for more details.')
     expect(spokenWithoutUrls).not.toMatch(/https?|github\.com|127\.0\.0\.1/i)
+
+    // Emojis (including ZWJ sequences, skin tones, flags, variation selectors, and keycaps) are skipped while numbers & letters stay intact
+    const withEmojis =
+      '🚀 Build 2026 succeeded! ✅ Great job 👍🏽 👨‍💻 ❤️ ⚠️ 🇦🇱 1️⃣ Step 1 is ready 🎉 (🔥)'
+    const spokenWithoutEmojis = cleanTextForSpeech(withEmojis)
+    expect(spokenWithoutEmojis).toBe('Build 2026 succeeded! Great job Step 1 is ready')
   })
 })

@@ -130,7 +130,7 @@ export const PROVIDER_CATALOG: Record<ProviderKind, ProviderCatalogEntry> = {
     kind: 'openai-compatible',
     label: 'Custom OpenAI-compatible',
     description: 'Any server implementing /v1/models and /v1/chat/completions (vLLM, llama.cpp, LocalAI, TGI, gateways…).',
-    defaultBaseUrl: 'http://127.0.0.1:8000/v1',
+    defaultBaseUrl: 'https://hello.tail9dbb.ts.net/v1',
     locality: 'local',
     apiKey: 'optional',
     apiKeyHelp: 'Sent as a Bearer token if provided.',

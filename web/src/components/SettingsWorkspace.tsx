@@ -91,14 +91,14 @@ const PROVIDER_CARDS: {
   {
     kind: 'ollama',
     label: 'Ollama',
-    subtitle: 'Local Ollama server (use HTTPS tunnel URL when hosted on Vercel)',
+    subtitle: 'Local Ollama server (use public http:// or https:// URL when hosted on Vercel)',
     needsUrl: true,
     keyPlaceholder: 'Optional bearer token'
   },
   {
     kind: 'lmstudio',
     label: 'LM Studio',
-    subtitle: 'Local LM Studio server (use HTTPS tunnel URL when hosted on Vercel)',
+    subtitle: 'Local LM Studio server (use public http:// or https:// URL when hosted on Vercel)',
     needsUrl: true,
     keyPlaceholder: 'Optional bearer token'
   },
@@ -712,7 +712,7 @@ export function SettingsWorkspace({
                           <input
                             value={draftUrl}
                             onChange={(e) => setDraftUrl(e.target.value)}
-                            placeholder="https://api.example.com/v1"
+                            placeholder="https://hello.tail9dbb.ts.net/v1"
                             className="h-8 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 font-mono text-[12px] outline-none focus:border-[var(--accent)]"
                             style={{ borderRadius: 'var(--radius-sm)' }}
                           />

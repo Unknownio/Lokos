@@ -55,7 +55,13 @@ import {
   type UiLanguage
 } from '@/lib/client-vault'
 import type { StreamProxyEvent } from '@/lib/chat-proxy'
-import type { CloudModelDTO, CloudProviderKind, ProviderDTO } from '@/lib/provider-service'
+import {
+  DEFAULT_OPENAI_COMPATIBLE_BASE_URL,
+  DEFAULT_OPENAI_COMPATIBLE_NAME,
+  type CloudModelDTO,
+  type CloudProviderKind,
+  type ProviderDTO
+} from '@/lib/provider-types'
 import { ChatComposer } from './ChatComposer'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { modelKey } from './ModelSelectorPopover'
@@ -411,7 +417,30 @@ export function LokosCloudApp() {
     ) => {
       const res = await fetch('/api/providers', { cache: 'no-store' })
       if (!res.ok) return
-      const { providers: list } = (await res.json()) as { providers: ProviderDTO[] }
+      let { providers: list } = (await res.json()) as { providers: ProviderDTO[] }
+
+      // One-time auto-connect for existing accounts created before default OpenAI-compatible seeding
+      if (
+        list.length === 0 &&
+        typeof window !== 'undefined' &&
+        !window.localStorage.getItem('lokos.defaultOpenAiCompatibleSeeded')
+      ) {
+        window.localStorage.setItem('lokos.defaultOpenAiCompatibleSeeded', '1')
+        const seedRes = await fetch('/api/providers', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'openai-compatible',
+            name: DEFAULT_OPENAI_COMPATIBLE_NAME,
+            baseUrl: DEFAULT_OPENAI_COMPATIBLE_BASE_URL
+          })
+        }).catch(() => null)
+        if (seedRes?.ok) {
+          const seeded = (await seedRes.json()) as { provider?: ProviderDTO }
+          if (seeded.provider) list = [seeded.provider]
+        }
+      }
+
       setProviders(list)
 
       const enabled = list.filter((p) => p.enabled)
@@ -701,6 +730,10 @@ export function LokosCloudApp() {
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
       .replace(/<https?:\/\/[^>\s]+>/gi, ' ')
       .replace(/\bhttps?:\/\/[^\s)\]>,"']+/gi, ' ')
+      .replace(
+        /(?:[0-9#*]\uFE0F?\u20E3|[\p{Extended_Pictographic}\p{Emoji_Presentation}\p{Emoji_Modifier}\p{Regional_Indicator}\u200D\uFE0E\uFE0F\u20E3\u{E0020}-\u{E007F}]+)/gu,
+        ' '
+      )
       .replace(/\(\s*\)/g, ' ')
       .replace(/[#*_`>~]/g, '')
       .replace(/\s+/g, ' ')

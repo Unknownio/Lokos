@@ -194,6 +194,7 @@ if (gotSingleInstanceLock) {
   const http = new HttpClient(() => settings.get())
   const activity = new ActivityService(db)
   const providers = new ProviderService(db, credentials, http, activity, createLogger('providers'), settings)
+  providers.ensureDefaultOpenAiCompatibleSeeded()
   const registry = new ModelRegistryService(db, providers)
   const prompts = new PromptService(db)
   const memory = new MemoryService(db)

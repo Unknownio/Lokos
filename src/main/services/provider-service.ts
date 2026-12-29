@@ -180,6 +180,42 @@ export class ProviderService {
     return rows.map((r) => this.toDTO(r))
   }
 
+  /**
+   * Auto-connects the default OpenAI-compatible endpoint (`https://hello.tail9dbb.ts.net/v1`)
+   * once on app startup if no provider already points to it.
+   */
+  ensureDefaultOpenAiCompatibleSeeded(): void {
+    try {
+      const flag = this.db
+        .prepare("SELECT value FROM settings WHERE key = 'defaultOpenAiCompatibleSeeded'")
+        .get() as { value: string } | undefined
+      if (flag) return
+
+      this.db
+        .prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('defaultOpenAiCompatibleSeeded', 'true')")
+        .run()
+
+      const defaultUrl = PROVIDER_CATALOG['openai-compatible'].defaultBaseUrl.replace(/\/+$/, '').toLowerCase()
+      const already = this.list().some(
+        (p) => p.baseUrl.replace(/\/+$/, '').toLowerCase() === defaultUrl
+      )
+      if (already) return
+
+      const created = this.create({
+        kind: 'openai-compatible',
+        name: 'OpenAI-Compatible (Default)',
+        baseUrl: PROVIDER_CATALOG['openai-compatible'].defaultBaseUrl,
+        enabled: true,
+        timeoutMs: PROVIDER_CATALOG['openai-compatible'].defaultTimeoutMs,
+        defaultModel: null,
+        params: {}
+      })
+      void this.refreshModels(created.id).catch(() => undefined)
+    } catch {
+      // Never block app startup if seeding fails (e.g. strict local-only mode)
+    }
+  }
+
   get(id: string): ProviderConfigDTO {
     return this.toDTO(this.row(id))
   }

@@ -73,21 +73,29 @@ function inferModelMeta(
   }
 }
 
+function normalizeInputBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  if (!trimmed) return ''
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed
+  // If user omitted scheme (e.g. "my-host:8000/v1" or "203.0.113.10:11434/v1"), default to http://
+  return `http://${trimmed}`
+}
+
 async function validateProviderEndpointUrl(kind: CloudProviderKind, baseUrl: string): Promise<void> {
   const isDevLocal =
     process.env.NODE_ENV === 'development' &&
-    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(baseUrl)
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(baseUrl)
   if (isDevLocal) return
 
   if (
     (kind === 'ollama' || kind === 'lmstudio') &&
-    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(baseUrl) &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(baseUrl) &&
     process.env.LOKOS_ALLOW_LOOPBACK_FOR_TESTS !== '1'
   ) {
     throw new HttpError(
       400,
       'tunnel_required',
-      `${kind === 'ollama' ? 'Ollama' : 'LM Studio'} on cloud deployments requires a public HTTPS tunnel URL (e.g. Cloudflare Tunnel or Tailscale Funnel) because Vercel servers cannot reach your PC's localhost directly.`
+      `${kind === 'ollama' ? 'Ollama' : 'LM Studio'} on cloud deployments requires a public URL or tunnel (http:// or https://) because Vercel servers cannot reach your PC's localhost directly.`
     )
   }
   await assertSafeUpstreamUrl(baseUrl)
@@ -144,7 +152,7 @@ export async function createProvider(
     enabled?: boolean
   }
 ): Promise<ProviderDTO> {
-  const baseUrl = (input.baseUrl?.trim() || DEFAULT_BASE_URLS[input.kind]).replace(/\/+$/, '')
+  const baseUrl = normalizeInputBaseUrl(input.baseUrl?.trim() || DEFAULT_BASE_URLS[input.kind])
   if (!baseUrl) {
     throw new HttpError(400, 'bad_request', 'Base URL is required for custom OpenAI-compatible endpoints.')
   }
@@ -188,7 +196,7 @@ export async function updateProvider(
   const kind = existing.kind as CloudProviderKind
   const nextUrl =
     input.baseUrl !== undefined
-      ? (input.baseUrl.trim() || DEFAULT_BASE_URLS[kind]).replace(/\/+$/, '')
+      ? normalizeInputBaseUrl(input.baseUrl.trim() || DEFAULT_BASE_URLS[kind])
       : existing.baseUrl
   await validateProviderEndpointUrl(kind, nextUrl)
 
