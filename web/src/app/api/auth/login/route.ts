@@ -6,14 +6,16 @@ import { errorResponse, json, rateLimit, readJson, setSessionCookie } from '@/li
 
 const body = z
   .object({
-    identifier: z.string().min(4).max(254).optional(),
+    identifier: z.string().min(3).max(254).optional(),
+    username: z.string().min(3).max(64).optional(),
     email: z.string().min(4).max(254).optional(),
     accountCode: z.string().min(8).max(64).optional(),
     password: z.string().min(1).max(200),
+    rememberMe: z.boolean().optional(),
     deviceLabel: z.string().max(120).optional()
   })
-  .refine((d) => Boolean(d.identifier || d.email || d.accountCode), {
-    message: 'Enter your email address or Account Code.'
+  .refine((d) => Boolean(d.identifier || d.username || d.email || d.accountCode), {
+    message: 'Enter your username or email address.'
   })
 
 export async function POST(req: NextRequest) {
@@ -21,16 +23,8 @@ export async function POST(req: NextRequest) {
     rateLimit(req, 'login', 20, 10 * 60_000)
     const input = await readJson(req, body)
     const s = await login(getDb(), input)
-    const res = json({
-      user: {
-        id: s.user.id,
-        email: s.user.email,
-        kdfSalt: s.user.kdfSalt,
-        kdfIterations: s.user.kdfIterations,
-        keyCheck: s.user.keyCheck
-      }
-    })
-    setSessionCookie(res, s.token)
+    const res = json({ user: s.user })
+    setSessionCookie(res, s.token, { rememberMe: input.rememberMe ?? true })
     return res
   } catch (e) {
     return errorResponse(e)

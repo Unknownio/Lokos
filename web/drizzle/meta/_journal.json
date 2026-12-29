@@ -15,6 +15,13 @@
       "when": 1798502390136,
       "tag": "0001_short_moon_knight",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798506215499,
+      "tag": "0002_friendly_talkback",
+      "breakpoints": true
     }
   ]
 }

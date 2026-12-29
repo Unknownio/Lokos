@@ -2,10 +2,11 @@ import type { MetadataRoute } from 'next'
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'Lokos Workspace',
+    name: 'Lokos — AI Platform',
     short_name: 'Lokos',
-    description: 'End-to-end encrypted AI workspace for desktop, tablet, and mobile.',
-    start_url: '/',
+    description:
+      'One workspace. Every AI model. Connect cloud and local models with private encrypted sync.',
+    start_url: '/app',
     display: 'standalone',
     orientation: 'any',
     background_color: '#0D0F12',

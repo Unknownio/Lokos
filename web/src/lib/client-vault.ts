@@ -275,6 +275,7 @@ export function saveInstantLocalPrefs(settings: CloudSettings): void {
 
 interface StoredRecord {
   id: string
+  userId?: string
   kind: VaultKind
   payload: unknown
   updatedAt: number
@@ -348,7 +349,32 @@ async function idbSetCursor(userId: string, v: number): Promise<void> {
   })
 }
 
-export async function clearLocalVault(): Promise<void> {
+export async function persistSessionCryptoKey(userId: string, key: CryptoKey): Promise<void> {
+  const db = await openIdb()
+  if (!db) return
+  await new Promise<void>((resolve) => {
+    const tx = db.transaction(STORE_META, 'readwrite')
+    tx.objectStore(STORE_META).put({ k: `e2e_key:${userId}`, v: key })
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => resolve()
+  })
+}
+
+export async function loadPersistedSessionCryptoKey(userId: string): Promise<CryptoKey | null> {
+  const db = await openIdb()
+  if (!db) return null
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE_META, 'readonly')
+    const req = tx.objectStore(STORE_META).get(`e2e_key:${userId}`)
+    req.onsuccess = () => {
+      const candidate = req.result?.v
+      resolve(candidate ? (candidate as CryptoKey) : null)
+    }
+    req.onerror = () => resolve(null)
+  })
+}
+
+export async function clearLocalWorkspaceData(): Promise<void> {
   const db = await openIdb()
   if (!db) return
   await new Promise<void>((resolve) => {
@@ -359,6 +385,8 @@ export async function clearLocalVault(): Promise<void> {
     tx.onerror = () => resolve()
   })
 }
+
+export const clearLocalVault = clearLocalWorkspaceData
 
 export class ClientVault {
   private readonly mem = new Map<string, StoredRecord>()
@@ -375,7 +403,9 @@ export class ClientVault {
   async hydrateFromIndexedDb(): Promise<void> {
     const all = await idbGetAll()
     for (const r of all) {
-      this.mem.set(r.id, r)
+      if (!r.userId || r.userId === this.userId) {
+        this.mem.set(r.id, r)
+      }
     }
   }
 
@@ -406,6 +436,7 @@ export class ClientVault {
   ): Promise<void> {
     const rec: StoredRecord = {
       id: item.id,
+      userId: this.userId,
       kind,
       payload: item,
       updatedAt: Date.now(),
@@ -425,6 +456,7 @@ export class ClientVault {
     }
     const rec: StoredRecord = {
       id,
+      userId: this.userId,
       kind,
       payload: null,
       updatedAt: Date.now(),
@@ -507,6 +539,7 @@ export class ClientVault {
       if (b.deleted) {
         const tomb: StoredRecord = {
           id: b.id,
+          userId: this.userId,
           kind: b.kind,
           payload: null,
           updatedAt: b.updatedAt,
@@ -522,6 +555,7 @@ export class ClientVault {
         const payload = await decryptJson(this.key, { data: b.encData, iv: b.iv })
         const clean: StoredRecord = {
           id: b.id,
+          userId: this.userId,
           kind: b.kind,
           payload,
           updatedAt: b.updatedAt,
@@ -539,7 +573,7 @@ export class ClientVault {
     return { usedBytes: data.usedBytes, quotaBytes: data.quotaBytes }
   }
 
-  /** Re-encrypts every live item in the browser with a newly chosen Recovery Password. */
+  /** Re-encrypts every live item in the browser when changing the account password. */
   async changeRecoveryPassword(currentPassword: string, newPassword: string): Promise<void> {
     await this.sync()
     const saltBytes = crypto.getRandomValues(new Uint8Array(16))
@@ -569,11 +603,15 @@ export class ClientVault {
     })
     if (!res.ok) {
       const err = (await res.json().catch(() => ({}))) as { error?: { message?: string } }
-      throw new Error(err.error?.message || 'Failed to change Recovery Password.')
+      throw new Error(err.error?.message || 'Failed to update password.')
     }
     this.setKey(nextKey)
+    await persistSessionCryptoKey(this.userId, nextKey)
   }
 }
+
+export const WorkspaceDataStore = ClientVault
+export type WorkspaceDataStoreInstance = ClientVault
 
 /** Builds passive cross-model memory context (skips trivial "ping"/"hi", never bleeds project paths). */
 export function buildClientMemoryPromptBlock(items: MemoryItem[], prompt: string): string {

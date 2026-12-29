@@ -11,17 +11,21 @@ import {
 
 const ms = (name: string) => bigint(name, { mode: 'number' })
 
-/** Users can sign up either anonymously with an Account Code OR traditionally with Email + Password. */
+/** Registered user accounts with unique username, encrypted email, avatar, and E2E KDF parameters. */
 export const users = pgTable(
   'users',
   {
     id: text('id').primaryKey(),
-    /** sha256(normalized account code) - lookup key, code itself is never stored */
+    /** Unique lowercase username handle (3-24 chars, [a-z0-9_.-]) */
+    username: text('username'),
+    /** sha256(normalized recovery key) - lookup key, raw recovery key is never stored */
     accountCodeHash: text('account_code_hash').notNull(),
-    /** Optional sha256(lowercased email) for traditional email+password login */
+    /** Optional sha256(lowercased email) for email+password login */
     emailHash: text('email_hash'),
     /** Optional AES-256-GCM encrypted email (never stored in plaintext in Postgres) */
     encEmail: text('enc_email'),
+    /** Optional resized profile picture data URL (data:image/...;base64,...) */
+    avatarDataUrl: text('avatar_data_url'),
     /** scrypt hash of the password (server-side login check) */
     pwHash: text('pw_hash').notNull(),
     /** random salt (base64) used by the BROWSER to derive the E2E key from the password */
@@ -34,6 +38,7 @@ export const users = pgTable(
     createdAt: ms('created_at').notNull()
   },
   (t) => [
+    uniqueIndex('users_username_idx').on(t.username),
     uniqueIndex('users_code_idx').on(t.accountCodeHash),
     uniqueIndex('users_email_idx').on(t.emailHash)
   ]

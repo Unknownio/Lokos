@@ -3,11 +3,17 @@
 import clsx from 'clsx'
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
+  AtSign,
+  Camera,
   Check,
+  CheckCircle2,
   Cpu,
   Gauge,
   Loader2,
+  LogOut,
+  Mail,
   MessageSquare,
   Palette,
   PlugZap,
@@ -15,9 +21,11 @@ import {
   Settings,
   Sliders,
   Smartphone,
-  Trash2
+  Trash2,
+  User,
+  XCircle
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type {
   AccentColorId,
   ChatWidthMode,
@@ -39,7 +47,21 @@ import {
 } from '@/lib/provider-types'
 import { ProviderLogo } from './ProviderLogo'
 
-export type SettingsTabId = 'general' | 'providers' | 'chat' | 'appearance' | 'advanced'
+export type SettingsTabId =
+  | 'account'
+  | 'general'
+  | 'providers'
+  | 'chat'
+  | 'appearance'
+  | 'advanced'
+
+export interface AccountProfileSummary {
+  id: string
+  username: string
+  email?: string | null
+  avatarDataUrl?: string | null
+  createdAt?: number
+}
 
 export interface ClientLogEntry {
   id: string
@@ -175,7 +197,38 @@ function SettingRow({
   )
 }
 
+async function resizeImageToAvatarDataUrl(file: File): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ''))
+    reader.onerror = () => reject(new Error('Failed to read image file.'))
+    reader.readAsDataURL(file)
+  })
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image()
+    el.onload = () => resolve(el)
+    el.onerror = () => reject(new Error('Unsupported image format.'))
+    el.src = dataUrl
+  })
+  const size = 160
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Canvas unavailable.')
+  const minSide = Math.min(img.width, img.height)
+  const sx = (img.width - minSide) / 2
+  const sy = (img.height - minSide) / 2
+  ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size)
+  const webp = canvas.toDataURL('image/webp', 0.86)
+  if (webp.startsWith('data:image/webp') && webp.length <= 340_000) return webp
+  return canvas.toDataURL('image/jpeg', 0.85)
+}
+
 export function SettingsWorkspace({
+  account,
+  initialTab = 'account',
+  conversationCount,
   settings,
   providers,
   models,
@@ -186,6 +239,9 @@ export function SettingsWorkspace({
   quotaBytes,
   onBackToChat,
   onUpdateSettings,
+  onUpdateAccountProfile,
+  onDeleteAccount,
+  onLogout,
   onAddProvider,
   onUpdateProvider,
   onDeleteProvider,
@@ -195,6 +251,9 @@ export function SettingsWorkspace({
   onRevokeDevice,
   onChangeRecoveryPassword
 }: {
+  account: AccountProfileSummary
+  initialTab?: SettingsTabId
+  conversationCount: number
   settings: CloudSettings
   providers: ProviderDTO[]
   models: CloudModelDTO[]
@@ -205,6 +264,14 @@ export function SettingsWorkspace({
   quotaBytes: number
   onBackToChat: () => void
   onUpdateSettings: (patch: Partial<CloudSettings>) => void
+  onUpdateAccountProfile: (patch: {
+    username?: string
+    email?: string | null
+    currentPassword?: string
+    avatarDataUrl?: string | null
+  }) => Promise<void>
+  onDeleteAccount: (password: string, confirmUsername: string) => Promise<void>
+  onLogout: () => void
   onAddProvider: (input: {
     kind: CloudProviderKind
     name: string
@@ -222,7 +289,75 @@ export function SettingsWorkspace({
   onRevokeDevice: (id: string) => Promise<void>
   onChangeRecoveryPassword: (cur: string, next: string) => Promise<void>
 }) {
-  const [activeTab, setActiveTab] = useState<SettingsTabId>('general')
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab)
+
+  useEffect(() => {
+    setActiveTab(initialTab)
+  }, [initialTab])
+
+  // Account management state
+  const [usernameDraft, setUsernameDraft] = useState(account.username)
+  const [usernameCheck, setUsernameCheck] = useState<{
+    status: 'same' | 'checking' | 'available' | 'unavailable'
+    reason?: string
+  }>({ status: 'same' })
+  const [savingUsername, setSavingUsername] = useState(false)
+
+  const [emailDraft, setEmailDraft] = useState(account.email ?? '')
+  const [emailPwDraft, setEmailPwDraft] = useState('')
+  const [savingEmail, setSavingEmail] = useState(false)
+  const [savingAvatar, setSavingAvatar] = useState(false)
+
+  const [confirmPwNext, setConfirmPwNext] = useState('')
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const [deleteUsernameConfirm, setDeleteUsernameConfirm] = useState('')
+  const [deletePasswordConfirm, setDeletePasswordConfirm] = useState('')
+  const [deletingAccount, setDeletingAccount] = useState(false)
+
+  useEffect(() => {
+    setUsernameDraft(account.username)
+  }, [account.username])
+
+  useEffect(() => {
+    setEmailDraft(account.email ?? '')
+  }, [account.email])
+
+  useEffect(() => {
+    const clean = usernameDraft.trim().replace(/^@+/, '').toLowerCase()
+    if (!clean || clean === account.username.toLowerCase()) {
+      setUsernameCheck({ status: 'same' })
+      return
+    }
+    if (clean.length < 3) {
+      setUsernameCheck({
+        status: 'unavailable',
+        reason: 'Username must be at least 3 characters.'
+      })
+      return
+    }
+    setUsernameCheck({ status: 'checking' })
+    const ctrl = new AbortController()
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/auth/check-username?username=${encodeURIComponent(clean)}`,
+          { signal: ctrl.signal, cache: 'no-store' }
+        )
+        if (!res.ok) return
+        const data = (await res.json()) as { available: boolean; reason?: string }
+        setUsernameCheck({
+          status: data.available ? 'available' : 'unavailable',
+          reason: data.reason
+        })
+      } catch {
+        // aborted
+      }
+    }, 260)
+    return () => {
+      ctrl.abort()
+      window.clearTimeout(timer)
+    }
+  }, [usernameDraft, account.username])
 
   // Provider configuration modal/accordion state
   const [addingKind, setAddingKind] = useState<CloudProviderKind | null>(null)
@@ -299,6 +434,7 @@ export function SettingsWorkspace({
   }, [messages])
 
   const navItems: { id: SettingsTabId; label: string; icon: typeof Settings }[] = [
+    { id: 'account', label: 'Account', icon: User },
     { id: 'general', label: 'General', icon: Settings },
     { id: 'providers', label: 'Models & Providers', icon: Cpu },
     { id: 'chat', label: 'Chat Preferences', icon: MessageSquare },
@@ -360,6 +496,470 @@ export function SettingsWorkspace({
         {/* Settings Pane */}
         <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-8">
           <div className="mx-auto max-w-2xl space-y-6">
+            {/* ==================== 0. ACCOUNT SETTINGS ==================== */}
+            {activeTab === 'account' && (
+              <section className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-[15px] font-semibold text-[var(--fg-primary)]">
+                      Account &amp; Profile
+                    </h2>
+                    <p className="mt-0.5 text-[12px] text-[var(--fg-muted)]">
+                      Manage your unique @username, profile picture, email address, password, and
+                      connected providers.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="inline-flex h-8 items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)] cursor-pointer"
+                    style={{ borderRadius: 'var(--radius-sm)' }}
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+
+                {/* Profile Avatar & Identity Overview Card */}
+                <div
+                  className="flex flex-col justify-between gap-4 border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 p-4 sm:flex-row sm:items-center"
+                  style={{ borderRadius: 'var(--radius-lg)' }}
+                >
+                  <div className="flex items-center gap-3.5">
+                    {account.avatarDataUrl ? (
+                      <img
+                        src={account.avatarDataUrl}
+                        alt={`@${account.username}`}
+                        className="h-14 w-14 shrink-0 rounded-full border border-[var(--border-subtle)] object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[20px] font-semibold uppercase text-[var(--accent)]">
+                        {(account.username[0] ?? 'U').toUpperCase()}
+                      </div>
+                    )}
+                    <div>
+                      <div className="text-[15px] font-semibold text-[var(--fg-primary)]">
+                        @{account.username}
+                      </div>
+                      <div className="text-[12px] text-[var(--fg-secondary)]">
+                        {account.email || 'No email address configured'}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--fg-muted)]">
+                        {account.createdAt ? (
+                          <span>
+                            Joined {new Date(account.createdAt).toLocaleDateString()}
+                          </span>
+                        ) : null}
+                        <span>·</span>
+                        <span>{conversationCount} conversations</span>
+                        <span>·</span>
+                        <span>{providers.length} providers</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--fg-primary)] hover:border-[var(--border-strong)]"
+                      style={{ borderRadius: 'var(--radius-sm)' }}
+                    >
+                      {savingAvatar ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Camera className="h-3.5 w-3.5" />
+                      )}
+                      <span>Upload Photo</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0]
+                          e.target.value = ''
+                          if (!file) return
+                          setSavingAvatar(true)
+                          try {
+                            const avatarDataUrl = await resizeImageToAvatarDataUrl(file)
+                            await onUpdateAccountProfile({ avatarDataUrl })
+                          } finally {
+                            setSavingAvatar(false)
+                          }
+                        }}
+                      />
+                    </label>
+                    {account.avatarDataUrl && (
+                      <button
+                        type="button"
+                        disabled={savingAvatar}
+                        onClick={async () => {
+                          setSavingAvatar(true)
+                          try {
+                            await onUpdateAccountProfile({ avatarDataUrl: null })
+                          } finally {
+                            setSavingAvatar(false)
+                          }
+                        }}
+                        className="h-8 border border-[var(--border-subtle)] px-2.5 text-[12px] text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+                        style={{ borderRadius: 'var(--radius-sm)' }}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Change Unique Username */}
+                <div
+                  className="space-y-3 border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 p-4"
+                  style={{ borderRadius: 'var(--radius-lg)' }}
+                >
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--fg-primary)]">
+                        Username
+                      </div>
+                      <div className="text-[11.5px] text-[var(--fg-muted)]">
+                        Your unique identity across Lokos. Letters, numbers, underscores, dots, or
+                        hyphens.
+                      </div>
+                    </div>
+                    {usernameCheck.status === 'checking' && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--fg-muted)]">
+                        <Loader2 className="h-3 w-3 animate-spin" /> Checking…
+                      </span>
+                    )}
+                    {usernameCheck.status === 'available' && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ok)]">
+                        <CheckCircle2 className="h-3 w-3" /> Available
+                      </span>
+                    )}
+                    {usernameCheck.status === 'unavailable' && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--danger)]">
+                        <XCircle className="h-3 w-3" /> {usernameCheck.reason || 'Unavailable'}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <div className="relative flex-1">
+                      <AtSign className="pointer-events-none absolute top-2.25 left-2.75 h-3.5 w-3.5 text-[var(--fg-muted)]" />
+                      <input
+                        value={usernameDraft}
+                        onChange={(e) => setUsernameDraft(e.target.value)}
+                        maxLength={24}
+                        className="h-8.5 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-3 pl-8 text-[12.5px] outline-none focus:border-[var(--accent)]"
+                        style={{ borderRadius: 'var(--radius-sm)' }}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingUsername || usernameCheck.status !== 'available'}
+                      onClick={async () => {
+                        setSavingUsername(true)
+                        try {
+                          await onUpdateAccountProfile({ username: usernameDraft.trim() })
+                        } finally {
+                          setSavingUsername(false)
+                        }
+                      }}
+                      className="inline-flex h-8.5 items-center justify-center gap-1.5 bg-[var(--accent)] px-3.5 text-[12px] font-medium text-[var(--accent-fg)] disabled:opacity-40 cursor-pointer"
+                      style={{ borderRadius: 'var(--radius-sm)' }}
+                    >
+                      {savingUsername && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>Update Username</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Change Email Address */}
+                <div
+                  className="space-y-3 border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 p-4"
+                  style={{ borderRadius: 'var(--radius-lg)' }}
+                >
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--fg-primary)]">
+                      Email Address
+                    </div>
+                    <div className="text-[11.5px] text-[var(--fg-muted)]">
+                      Encrypted at rest with AES-256-GCM. Confirm your current password to update.
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="relative">
+                      <Mail className="pointer-events-none absolute top-2.25 left-2.75 h-3.5 w-3.5 text-[var(--fg-muted)]" />
+                      <input
+                        type="email"
+                        value={emailDraft}
+                        onChange={(e) => setEmailDraft(e.target.value)}
+                        placeholder="you@domain.com"
+                        className="h-8.5 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-3 pl-8 text-[12.5px] outline-none focus:border-[var(--accent)]"
+                        style={{ borderRadius: 'var(--radius-sm)' }}
+                      />
+                    </div>
+                    <input
+                      type="password"
+                      value={emailPwDraft}
+                      onChange={(e) => setEmailPwDraft(e.target.value)}
+                      placeholder="Current password to confirm"
+                      className="h-8.5 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[12.5px] outline-none focus:border-[var(--accent)]"
+                      style={{ borderRadius: 'var(--radius-sm)' }}
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={
+                        savingEmail ||
+                        !emailPwDraft ||
+                        emailDraft.trim().toLowerCase() === (account.email ?? '').toLowerCase()
+                      }
+                      onClick={async () => {
+                        setSavingEmail(true)
+                        try {
+                          await onUpdateAccountProfile({
+                            email: emailDraft.trim() || null,
+                            currentPassword: emailPwDraft
+                          })
+                          setEmailPwDraft('')
+                        } finally {
+                          setSavingEmail(false)
+                        }
+                      }}
+                      className="inline-flex h-8 items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 text-[12px] font-medium text-[var(--fg-primary)] hover:border-[var(--border-strong)] disabled:opacity-40 cursor-pointer"
+                      style={{ borderRadius: 'var(--radius-sm)' }}
+                    >
+                      {savingEmail && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>Update Email</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Change Password */}
+                <div
+                  className="space-y-3 border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 p-4"
+                  style={{ borderRadius: 'var(--radius-lg)' }}
+                >
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--fg-primary)]">
+                      Change Password
+                    </div>
+                    <div className="text-[11.5px] text-[var(--fg-muted)]">
+                      Updates your password, re-encrypts your synced history, and signs out other
+                      sessions.
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <input
+                      type="password"
+                      value={curPw}
+                      onChange={(e) => setCurPw(e.target.value)}
+                      placeholder="Current password"
+                      className="h-8.5 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] outline-none focus:border-[var(--accent)]"
+                      style={{ borderRadius: 'var(--radius-sm)' }}
+                    />
+                    <input
+                      type="password"
+                      value={nextPw}
+                      onChange={(e) => setNextPw(e.target.value)}
+                      placeholder="New password (8+ chars)"
+                      className="h-8.5 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] outline-none focus:border-[var(--accent)]"
+                      style={{ borderRadius: 'var(--radius-sm)' }}
+                    />
+                    <input
+                      type="password"
+                      value={confirmPwNext}
+                      onChange={(e) => setConfirmPwNext(e.target.value)}
+                      placeholder="Confirm new password"
+                      className="h-8.5 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] outline-none focus:border-[var(--accent)]"
+                      style={{ borderRadius: 'var(--radius-sm)' }}
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={
+                        changingPw || !curPw || nextPw.length < 8 || nextPw !== confirmPwNext
+                      }
+                      onClick={async () => {
+                        setChangingPw(true)
+                        try {
+                          await onChangeRecoveryPassword(curPw, nextPw)
+                          setCurPw('')
+                          setNextPw('')
+                          setConfirmPwNext('')
+                        } finally {
+                          setChangingPw(false)
+                        }
+                      }}
+                      className="inline-flex h-8 items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 text-[12px] font-medium text-[var(--fg-primary)] hover:border-[var(--border-strong)] disabled:opacity-40 cursor-pointer"
+                      style={{ borderRadius: 'var(--radius-sm)' }}
+                    >
+                      {changingPw && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>{changingPw ? 'Updating password…' : 'Change Password'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Connected Providers & API Keys Quick Card */}
+                <div
+                  className="flex flex-col justify-between gap-3 border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 p-4 sm:flex-row sm:items-center"
+                  style={{ borderRadius: 'var(--radius-lg)' }}
+                >
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--fg-primary)]">
+                      Connected Providers &amp; API Keys
+                    </div>
+                    <div className="text-[11.5px] text-[var(--fg-muted)]">
+                      {providers.length} provider connection{providers.length === 1 ? '' : 's'} ·{' '}
+                      {providers.filter((p) => p.hasKey).length} encrypted API key
+                      {providers.filter((p) => p.hasKey).length === 1 ? '' : 's'} ·{' '}
+                      {models.length} synced models
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('providers')}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--fg-primary)] hover:border-[var(--border-strong)] cursor-pointer"
+                    style={{ borderRadius: 'var(--radius-sm)' }}
+                  >
+                    <Cpu className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>Manage Providers &amp; Keys</span>
+                  </button>
+                </div>
+
+                {/* Active Sessions */}
+                {devices.length > 0 && (
+                  <div
+                    className="space-y-2.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 p-4"
+                    style={{ borderRadius: 'var(--radius-lg)' }}
+                  >
+                    <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--fg-primary)]">
+                      <Smartphone className="h-4 w-4 text-[var(--accent)]" />
+                      <span>Active Signed-In Devices ({devices.length})</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {devices.map((d) => (
+                        <div
+                          key={d.id}
+                          className="flex items-center justify-between border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[12px]"
+                          style={{ borderRadius: 'var(--radius-sm)' }}
+                        >
+                          <div>
+                            <span className="font-medium text-[var(--fg-primary)]">
+                              {d.deviceLabel || 'Web Session'}
+                            </span>
+                            {d.current && (
+                              <span className="ml-2 text-[11px] text-[var(--ok)]">
+                                Current device
+                              </span>
+                            )}
+                          </div>
+                          {!d.current && (
+                            <button
+                              type="button"
+                              onClick={() => void onRevokeDevice(d.id)}
+                              className="text-[11.5px] text-[var(--danger)] hover:underline cursor-pointer"
+                            >
+                              Revoke
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Danger Zone — Delete Account */}
+                <div
+                  className="space-y-3 border border-[var(--danger)]/35 bg-[var(--danger-soft)]/35 p-4"
+                  style={{ borderRadius: 'var(--radius-lg)' }}
+                >
+                  <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                    <div>
+                      <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--danger)]">
+                        <AlertTriangle className="h-4 w-4" />
+                        <span>Delete Account</span>
+                      </div>
+                      <p className="mt-0.5 text-[11.5px] text-[var(--fg-secondary)]">
+                        Permanently removes @{account.username}, all encrypted conversations,
+                        provider keys, documents, and active sessions. This cannot be undone.
+                      </p>
+                    </div>
+                    {!showDeleteConfirm && (
+                      <button
+                        type="button"
+                        onClick={() => setShowDeleteConfirm(true)}
+                        className="h-8 shrink-0 rounded bg-[var(--danger)] px-3 text-[12px] font-medium text-white hover:opacity-90 cursor-pointer"
+                      >
+                        Delete Account…
+                      </button>
+                    )}
+                  </div>
+
+                  {showDeleteConfirm && (
+                    <div className="space-y-2.5 border-t border-[var(--danger)]/25 pt-3">
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={deleteUsernameConfirm}
+                          onChange={(e) => setDeleteUsernameConfirm(e.target.value)}
+                          placeholder={`Type "${account.username}" to confirm`}
+                          className="h-8.5 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] outline-none focus:border-[var(--danger)]"
+                          style={{ borderRadius: 'var(--radius-sm)' }}
+                        />
+                        <input
+                          type="password"
+                          value={deletePasswordConfirm}
+                          onChange={(e) => setDeletePasswordConfirm(e.target.value)}
+                          placeholder="Enter your password"
+                          className="h-8.5 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] outline-none focus:border-[var(--danger)]"
+                          style={{ borderRadius: 'var(--radius-sm)' }}
+                        />
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDeleteConfirm(false)
+                            setDeleteUsernameConfirm('')
+                            setDeletePasswordConfirm('')
+                          }}
+                          className="h-8 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[12px] text-[var(--fg-secondary)] cursor-pointer"
+                          style={{ borderRadius: 'var(--radius-sm)' }}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            deletingAccount ||
+                            deleteUsernameConfirm.trim().replace(/^@/, '').toLowerCase() !==
+                              account.username.toLowerCase() ||
+                            !deletePasswordConfirm
+                          }
+                          onClick={async () => {
+                            setDeletingAccount(true)
+                            try {
+                              await onDeleteAccount(
+                                deletePasswordConfirm,
+                                deleteUsernameConfirm.trim()
+                              )
+                            } finally {
+                              setDeletingAccount(false)
+                            }
+                          }}
+                          className="inline-flex h-8 items-center gap-1.5 rounded bg-[var(--danger)] px-3.5 text-[12px] font-medium text-white disabled:opacity-40 cursor-pointer"
+                        >
+                          {deletingAccount && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          <span>Permanently Delete Account</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+
             {/* ==================== 1. GENERAL ==================== */}
             {activeTab === 'general' && (
               <section>
@@ -1135,7 +1735,7 @@ export function SettingsWorkspace({
                   </h2>
                   <p className="mt-0.5 text-[var(--fg-muted)] text-[12px]">
                     Diagnostics, token accounting, API cost ledger, performance monitoring, and
-                    vault security.
+                    account security.
                   </p>
                 </div>
 
@@ -1185,7 +1785,7 @@ export function SettingsWorkspace({
                     className="border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 p-3"
                     style={{ borderRadius: 'var(--radius-md)' }}
                   >
-                    <div className="text-[11px] text-[var(--fg-muted)]">Throughput / Vault</div>
+                    <div className="text-[11px] text-[var(--fg-muted)]">Throughput / Storage</div>
                     <div className="mt-1 font-mono text-[16px] font-semibold text-[var(--fg-primary)]">
                       {telemetry.avgTokPerSec} t/s
                     </div>
@@ -1310,14 +1910,14 @@ export function SettingsWorkspace({
                   )}
                 </div>
 
-                {/* Active Devices & Vault Password Re-encryption */}
+                {/* Active Devices & Password Rotation */}
                 <div
                   className="space-y-3 border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 p-4"
                   style={{ borderRadius: 'var(--radius-lg)' }}
                 >
                   <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--fg-primary)]">
                     <Smartphone className="h-4 w-4 text-[var(--accent)]" />
-                    <span>Active Sessions &amp; E2E Key Rotation</span>
+                    <span>Active Sessions &amp; Encryption Key Rotation</span>
                   </div>
 
                   <div className="space-y-1.5">
@@ -1353,7 +1953,7 @@ export function SettingsWorkspace({
                       type="password"
                       value={curPw}
                       onChange={(e) => setCurPw(e.target.value)}
-                      placeholder="Current Recovery Password"
+                      placeholder="Current password"
                       className="h-8 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12px] outline-none focus:border-[var(--accent)]"
                       style={{ borderRadius: 'var(--radius-sm)' }}
                     />
@@ -1361,14 +1961,14 @@ export function SettingsWorkspace({
                       type="password"
                       value={nextPw}
                       onChange={(e) => setNextPw(e.target.value)}
-                      placeholder="New Recovery Password (12+ chars)"
+                      placeholder="New password (8+ chars)"
                       className="h-8 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[12px] outline-none focus:border-[var(--accent)]"
                       style={{ borderRadius: 'var(--radius-sm)' }}
                     />
                   </div>
                   <button
                     type="button"
-                    disabled={changingPw || !curPw || nextPw.length < 12}
+                    disabled={changingPw || !curPw || nextPw.length < 8}
                     onClick={async () => {
                       setChangingPw(true)
                       try {
@@ -1382,19 +1982,19 @@ export function SettingsWorkspace({
                     className="inline-flex h-8 items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--fg-primary)] hover:border-[var(--border-strong)] disabled:opacity-40 cursor-pointer"
                     style={{ borderRadius: 'var(--radius-sm)' }}
                   >
-                    {changingPw ? 'Re-encrypting vault…' : 'Rotate Recovery Password'}
+                    {changingPw ? 'Updating password…' : 'Update Password'}
                   </button>
                 </div>
               </section>
             )}
 
-            {/* Quick jump helper to MCP */}
+            {/* Quick footer status */}
             {activeTab !== 'chat' && (
               <div className="flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
-                <span>All changes persist automatically to local storage &amp; E2E vault.</span>
+                <span>All changes persist automatically to your encrypted account.</span>
                 <span className="inline-flex items-center gap-1">
                   <PlugZap className="h-3 w-3 text-[var(--accent)]" />
-                  Lokos Workspace v0.4
+                  Lokos Platform
                 </span>
               </div>
             )}

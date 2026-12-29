@@ -29,21 +29,22 @@ import {
   VolumeX,
   X
 } from 'lucide-react'
+import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   b64encode,
-  DEFAULT_KDF_ITERATIONS,
   deriveE2eKey,
-  makeKeyCheck,
   verifyKeyCheck
 } from '@/lib/client-crypto'
 import {
   buildClientMemoryPromptBlock,
-  clearLocalVault,
-  ClientVault,
+  clearLocalWorkspaceData,
   DEFAULT_CLOUD_SETTINGS,
   loadInstantLocalPrefs,
+  loadPersistedSessionCryptoKey,
+  persistSessionCryptoKey,
   saveInstantLocalPrefs,
+  WorkspaceDataStore,
   type AttachmentItem,
   type CloudSettings,
   type ConversationItem,
@@ -52,7 +53,8 @@ import {
   type MemoryItem,
   type MessageItem,
   type PromptPresetItem,
-  type UiLanguage
+  type UiLanguage,
+  type WorkspaceDataStoreInstance
 } from '@/lib/client-vault'
 import type { StreamProxyEvent } from '@/lib/chat-proxy'
 import {
@@ -70,13 +72,17 @@ import { LokosLogo, ProviderLogo } from './ProviderLogo'
 import {
   SettingsWorkspace,
   type ClientLogEntry,
-  type DeviceSessionInfo
+  type DeviceSessionInfo,
+  type SettingsTabId
 } from './SettingsWorkspace'
 import { WorkspaceSidebar, type ActiveWorkspaceView } from './WorkspaceSidebar'
 
-interface SessionUserInfo {
+export interface SessionUserInfo {
   id: string
+  username: string
   email?: string | null
+  avatarDataUrl?: string | null
+  createdAt?: number
   kdfSalt: string
   kdfIterations: number
   keyCheck: string | null
@@ -209,26 +215,21 @@ function detectDeviceLabel(): string {
   return 'Web Browser'
 }
 
-export function LokosCloudApp() {
+export function LokosCloudApp({
+  initialUser = null
+}: {
+  initialUser?: SessionUserInfo | null
+}) {
+  const router = useRouter()
   const [booting, setBooting] = useState(true)
-  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login')
-  const [signupMethod, setSignupMethod] = useState<'email' | 'code'>('email')
-  const [sessionUser, setSessionUser] = useState<SessionUserInfo | null>(null)
-  const [vault, setVault] = useState<ClientVault | null>(null)
+  const [sessionUser, setSessionUser] = useState<SessionUserInfo | null>(initialUser)
+  const [store, setStore] = useState<WorkspaceDataStoreInstance | null>(null)
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('account')
 
-  // Auth inputs
-  const [identInput, setIdentInput] = useState('')
-  const [emailInput, setEmailInput] = useState('')
+  // Device sync password confirmation (only needed if browser IndexedDB key cache was cleared while cookie remained)
   const [pwInput, setPwInput] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
   const [authError, setAuthError] = useState<string | null>(null)
-  const [pendingSignupKit, setPendingSignupKit] = useState<{
-    accountCode: string
-    password: string
-    email: string | null
-  } | null>(null)
-  const [confirmedSavedCode, setConfirmedSavedCode] = useState(false)
-  const [copiedCode, setCopiedCode] = useState(false)
 
   // Workspace navigation & layout state
   const [settings, setSettings] = useState<CloudSettings>(() => ({
@@ -241,7 +242,7 @@ export function LokosCloudApp() {
   const [toast, setToast] = useState<string | null>(null)
   const [draggingFiles, setDraggingFiles] = useState(false)
 
-  // Vault collections
+  // Account workspace collections
   const [conversations, setConversations] = useState<ConversationItem[]>([])
   const [folders, setFolders] = useState<FolderItem[]>([])
   const [customPrompts, setCustomPrompts] = useState<PromptPresetItem[]>([])
@@ -335,70 +336,15 @@ export function LokosCloudApp() {
     else if (typeof window !== 'undefined') setSidebarOpen(window.innerWidth >= 1024)
   }, [settings.sidebarBehavior])
 
-  // Register Service Worker & check existing session cookie
-  useEffect(() => {
-    if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js').catch(() => undefined)
-    }
-    fetch('/api/auth/me', { cache: 'no-store' })
-      .then(async (res) => {
-        if (res.ok) {
-          const data = (await res.json()) as { user: SessionUserInfo }
-          setSessionUser(data.user)
-        }
-      })
-      .catch(() => undefined)
-      .finally(() => setBooting(false))
-  }, [])
 
-  const updateSettings = useCallback(
-    async (patch: Partial<CloudSettings>) => {
-      setSettings((prev) => {
-        const next: CloudSettings = { ...prev, ...patch, id: 'settings_singleton' }
-        saveInstantLocalPrefs(next)
-        if (vault) void vault.put('settings', next)
-        return next
-      })
-    },
-    [vault]
-  )
+  const handleExpiredSession = useCallback(async () => {
+    await clearLocalWorkspaceData()
+    setStore(null)
+    setSessionUser(null)
+    router.replace('/signin?reason=expired')
+  }, [router])
 
-  // Global keyboard shortcuts: ⌘N New Chat, ⌘K Search, ⌘B Sidebar, ⌘/ Nerd Mode, ⌘, Settings, Esc Stop
-  useEffect(() => {
-    if (!vault) return
-    const onKey = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey
-      if (e.key === 'Escape' && abortRef.current) {
-        abortRef.current.abort()
-        return
-      }
-      if (!mod) return
-      const k = e.key.toLowerCase()
-      if (k === 'n') {
-        e.preventDefault()
-        setActiveConvId(null)
-        setView('chat')
-      } else if (k === 'k') {
-        e.preventDefault()
-        setSidebarOpen(true)
-        setTimeout(() => sidebarSearchRef.current?.focus(), 30)
-      } else if (k === 'b') {
-        e.preventDefault()
-        setSidebarOpen((v) => !v)
-      } else if (e.key === '/') {
-        e.preventDefault()
-        void updateSettings({ nerdMode: !settings.nerdMode })
-        notify(`Nerd Mode ${!settings.nerdMode ? 'ON (hover AI messages)' : 'OFF'}`)
-      } else if (e.key === ',') {
-        e.preventDefault()
-        setView((v) => (v === 'settings' ? 'chat' : 'settings'))
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [vault, settings.nerdMode, updateSettings, notify])
-
-  const refreshFromVault = useCallback((v: ClientVault) => {
+  const refreshFromStore = useCallback((v: WorkspaceDataStoreInstance) => {
     setConversations(v.list<ConversationItem>('conversation'))
     setFolders(v.list<FolderItem>('folder'))
     setCustomPrompts(v.list<PromptPresetItem>('prompt'))
@@ -416,6 +362,10 @@ export function LokosCloudApp() {
       preferredModelId?: string | null
     ) => {
       const res = await fetch('/api/providers', { cache: 'no-store' })
+      if (res.status === 401) {
+        await handleExpiredSession()
+        return
+      }
       if (!res.ok) return
       let { providers: list } = (await res.json()) as { providers: ProviderDTO[] }
 
@@ -478,19 +428,15 @@ export function LokosCloudApp() {
         setLoadingModels(false)
       }
     },
-    []
+    [handleExpiredSession]
   )
 
-  const unlockAndBootVault = useCallback(
-    async (user: SessionUserInfo, password: string) => {
-      const key = await deriveE2eKey(password, user.kdfSalt, user.kdfIterations)
-      if (user.keyCheck && !(await verifyKeyCheck(key, user.keyCheck))) {
-        throw new Error('Password does not match your encrypted vault.')
-      }
-      const v = new ClientVault(user.id, key)
+  const bootWithCryptoKey = useCallback(
+    async (user: SessionUserInfo, key: CryptoKey) => {
+      const v = new WorkspaceDataStore(user.id, key)
       await v.hydrateFromIndexedDb()
-      refreshFromVault(v)
-      setVault(v)
+      refreshFromStore(v)
+      setStore(v)
 
       const st = v.getSettings()
       setDraftSystemPrompt(st.defaultSystemPrompt || '')
@@ -509,159 +455,137 @@ export function LokosCloudApp() {
       try {
         const q = await v.sync()
         setQuota(q)
-        refreshFromVault(v)
+        refreshFromStore(v)
         const syncedSt = v.getSettings()
         if (syncedSt.defaultLanding === 'last-chat') {
           const first = v.list<ConversationItem>('conversation')[0]
           setActiveConvId((cur) => cur ?? first?.id ?? null)
         }
+      } catch (err) {
+        if ((err as Error).message.includes('401')) {
+          await handleExpiredSession()
+          return
+        }
       } finally {
         setSyncing(false)
       }
       void loadProvidersAndModels(st.openRouterFreeOnly, st.defaultProviderId, st.defaultModelId)
-      pushLog('info', 'vault.unlock', 'Decrypted local vault and completed delta sync')
+      pushLog('info', 'session.ready', `Workspace ready for @${user.username}`)
     },
-    [loadProvidersAndModels, pushLog, refreshFromVault]
+    [handleExpiredSession, loadProvidersAndModels, pushLog, refreshFromStore]
   )
 
-  /* ==================== Authentication Handlers ==================== */
-
-  const handleSignup = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setAuthError(null)
-    const isEmail = signupMethod === 'email'
-    const minLen = isEmail ? 8 : 12
-    if (isEmail && !emailInput.trim().includes('@')) {
-      setAuthError('Enter a valid email address.')
-      return
-    }
-    if (pwInput.length < minLen) {
-      setAuthError(`Choose a password with at least ${minLen} characters.`)
-      return
-    }
-
-    setAuthBusy(true)
-    try {
-      const salt = b64encode(crypto.getRandomValues(new Uint8Array(16)))
-      const key = await deriveE2eKey(pwInput, salt, DEFAULT_KDF_ITERATIONS)
-      const keyCheck = await makeKeyCheck(key)
-      const res = await fetch('/api/auth/signup', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          email: isEmail ? emailInput.trim() : null,
-          password: pwInput,
-          kdfSalt: salt,
-          kdfIterations: DEFAULT_KDF_ITERATIONS,
-          keyCheck
-        })
-      })
-      const data = (await res.json()) as {
-        accountCode?: string
-        email?: string | null
-        error?: { message?: string }
+  const unlockWithPassword = useCallback(
+    async (user: SessionUserInfo, password: string) => {
+      const key = await deriveE2eKey(password, user.kdfSalt, user.kdfIterations)
+      if (user.keyCheck && !(await verifyKeyCheck(key, user.keyCheck))) {
+        throw new Error('Incorrect password for this account.')
       }
-      if (!res.ok || !data.accountCode) {
-        throw new Error(data.error?.message || 'Signup failed.')
-      }
+      await persistSessionCryptoKey(user.id, key)
+      await bootWithCryptoKey(user, key)
+    },
+    [bootWithCryptoKey]
+  )
 
-      if (isEmail) {
-        // Traditional Email + Password users sign straight into the workspace!
-        const lRes = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            identifier: emailInput.trim(),
-            password: pwInput,
-            deviceLabel: detectDeviceLabel()
-          })
-        })
-        const lData = (await lRes.json()) as {
-          user?: SessionUserInfo
-          error?: { message?: string }
+  // Register Service Worker & seamlessly restore authenticated session
+  useEffect(() => {
+    let cancelled = false
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => undefined)
+    }
+
+    const restore = async () => {
+      try {
+        let activeUser = initialUser
+        if (!activeUser) {
+          const res = await fetch('/api/auth/me', { cache: 'no-store' })
+          if (!res.ok) {
+            if (!cancelled) router.replace('/signin')
+            return
+          }
+          const data = (await res.json()) as { user: SessionUserInfo }
+          activeUser = data.user
         }
-        if (!lRes.ok || !lData.user) {
-          throw new Error(lData.error?.message || 'Sign-in failed.')
+        if (cancelled) return
+        setSessionUser(activeUser)
+
+        const cachedKey = await loadPersistedSessionCryptoKey(activeUser.id)
+        if (cachedKey) {
+          const valid =
+            !activeUser.keyCheck || (await verifyKeyCheck(cachedKey, activeUser.keyCheck))
+          if (valid && !cancelled) {
+            await bootWithCryptoKey(activeUser, cachedKey)
+          }
         }
-        setSessionUser(lData.user)
-        await unlockAndBootVault(lData.user, pwInput)
-        setPwInput('')
-      } else {
-        // Anonymous Account Code users see their one-time Recovery Kit screen
-        setConfirmedSavedCode(false)
-        setPendingSignupKit({
-          accountCode: data.accountCode,
-          password: pwInput,
-          email: null
-        })
+      } finally {
+        if (!cancelled) setBooting(false)
       }
-    } catch (err) {
-      setAuthError((err as Error).message)
-    } finally {
-      setAuthBusy(false)
     }
-  }
 
-  const finishCodeSignupLogin = async () => {
-    if (!pendingSignupKit) return
-    setAuthBusy(true)
-    setAuthError(null)
-    try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          identifier: pendingSignupKit.accountCode,
-          password: pendingSignupKit.password,
-          deviceLabel: detectDeviceLabel()
-        })
+    void restore()
+    return () => {
+      cancelled = true
+    }
+  }, [bootWithCryptoKey, initialUser, router])
+
+  const updateSettings = useCallback(
+    async (patch: Partial<CloudSettings>) => {
+      setSettings((prev) => {
+        const next: CloudSettings = { ...prev, ...patch, id: 'settings_singleton' }
+        saveInstantLocalPrefs(next)
+        if (store) void store.put('settings', next)
+        return next
       })
-      const data = (await res.json()) as { user?: SessionUserInfo; error?: { message?: string } }
-      if (!res.ok || !data.user) throw new Error(data.error?.message || 'Sign-in failed.')
-      setSessionUser(data.user)
-      await unlockAndBootVault(data.user, pendingSignupKit.password)
-      setPendingSignupKit(null)
-      setPwInput('')
-    } catch (err) {
-      setAuthError((err as Error).message)
-    } finally {
-      setAuthBusy(false)
-    }
-  }
+    },
+    [store]
+  )
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setAuthError(null)
-    setAuthBusy(true)
-    try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          identifier: identInput.trim(),
-          password: pwInput,
-          deviceLabel: detectDeviceLabel()
-        })
-      })
-      const data = (await res.json()) as { user?: SessionUserInfo; error?: { message?: string } }
-      if (!res.ok || !data.user) throw new Error(data.error?.message || 'Invalid credentials.')
-      setSessionUser(data.user)
-      await unlockAndBootVault(data.user, pwInput)
-      setPwInput('')
-    } catch (err) {
-      setAuthError((err as Error).message)
-    } finally {
-      setAuthBusy(false)
+  // Global keyboard shortcuts: ⌘N New Chat, ⌘K Search, ⌘B Sidebar, ⌘/ Nerd Mode, ⌘, Settings, Esc Stop
+  useEffect(() => {
+    if (!store) return
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey
+      if (e.key === 'Escape' && abortRef.current) {
+        abortRef.current.abort()
+        return
+      }
+      if (!mod) return
+      const k = e.key.toLowerCase()
+      if (k === 'n') {
+        e.preventDefault()
+        setActiveConvId(null)
+        setView('chat')
+      } else if (k === 'k') {
+        e.preventDefault()
+        setSidebarOpen(true)
+        setTimeout(() => sidebarSearchRef.current?.focus(), 30)
+      } else if (k === 'b') {
+        e.preventDefault()
+        setSidebarOpen((v) => !v)
+      } else if (k === 'e' && e.shiftKey) {
+        e.preventDefault()
+        setSettingsTab('account')
+        setView('settings')
+      } else if (k === '/') {
+        e.preventDefault()
+        void updateSettings({ nerdMode: !settings.nerdMode })
+        notify(`Nerd Mode ${!settings.nerdMode ? 'ON (hover AI messages)' : 'OFF'}`)
+      } else if (k === ',') {
+        e.preventDefault()
+        setView((v) => (v === 'settings' ? 'chat' : 'settings'))
+      }
     }
-  }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [store, settings.nerdMode, updateSettings, notify])
 
-  const handleUnlockExistingSession = async (e: React.FormEvent) => {
+  const handleConfirmDevicePassword = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!sessionUser) return
     setAuthError(null)
     setAuthBusy(true)
     try {
-      await unlockAndBootVault(sessionUser, pwInput)
+      await unlockWithPassword(sessionUser, pwInput)
       setPwInput('')
     } catch (err) {
       setAuthError((err as Error).message)
@@ -672,13 +596,15 @@ export function LokosCloudApp() {
 
   const handleLogout = async () => {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined)
-    await clearLocalVault()
-    setVault(null)
+    await clearLocalWorkspaceData()
+    setStore(null)
     setSessionUser(null)
     setConversations([])
     setMessages([])
     setDocuments([])
     setMemories([])
+    router.replace('/signin')
+    router.refresh()
   }
 
   /* ==================== Chat & Streaming Engine ==================== */
@@ -704,8 +630,10 @@ export function LokosCloudApp() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [activeMessages.length, streamingText])
 
+  // Remove duplicate effect block that previously ran /api/auth/me before bootWithCryptoKey
+  // Fetch active device sessions when opening Settings
   useEffect(() => {
-    if (view !== 'settings' || !vault) return
+    if (view !== 'settings' || !store) return
     fetch('/api/auth/devices', { cache: 'no-store' })
       .then(async (r) => {
         if (r.ok) {
@@ -714,7 +642,7 @@ export function LokosCloudApp() {
         }
       })
       .catch(() => undefined)
-  }, [view, vault])
+  }, [view, store])
 
   const speakMessage = (id: string, text: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
@@ -771,8 +699,9 @@ export function LokosCloudApp() {
     editUserMsgId?: string
     editedText?: string
   }) => {
-    if (!vault || streamingText !== null) return
+    if (!store || streamingText !== null) return
     if (!selectedProviderId || !selectedModelId) {
+      setSettingsTab('providers')
       setView('settings')
       notify('Configure an AI provider in Settings → Models & Providers first.')
       return
@@ -786,7 +715,7 @@ export function LokosCloudApp() {
       const idx = history.findIndex((m) => m.id === opts.regenerateFromAssistantId)
       if (idx <= 0) return
       for (const rem of history.slice(idx)) {
-        await vault.remove(rem.id, 'message', { ephemeralOnly: rem.ephemeral })
+        await store.remove(rem.id, 'message', { ephemeralOnly: rem.ephemeral })
       }
       history = history.slice(0, idx)
     } else if (opts?.editUserMsgId && opts.editedText !== undefined) {
@@ -794,13 +723,13 @@ export function LokosCloudApp() {
       if (idx < 0) return
       const targetUser = history[idx]!
       for (const rem of history.slice(idx + 1)) {
-        await vault.remove(rem.id, 'message', { ephemeralOnly: rem.ephemeral })
+        await store.remove(rem.id, 'message', { ephemeralOnly: rem.ephemeral })
       }
       const updatedUser: MessageItem = {
         ...targetUser,
         content: opts.editedText.trim()
       }
-      await vault.put('message', updatedUser, { ephemeralOnly })
+      await store.put('message', updatedUser, { ephemeralOnly })
       history = [...history.slice(0, idx), updatedUser]
     } else {
       const text = composer.trim()
@@ -818,11 +747,11 @@ export function LokosCloudApp() {
           createdAt: now,
           updatedAt: now
         }
-        await vault.put('conversation', conv, { ephemeralOnly })
+        await store.put('conversation', conv, { ephemeralOnly })
         setActiveConvId(convId)
         history = []
       } else if (activeConversation) {
-        await vault.put(
+        await store.put(
           'conversation',
           {
             ...activeConversation,
@@ -844,13 +773,13 @@ export function LokosCloudApp() {
         ephemeral: ephemeralOnly,
         createdAt: now
       }
-      await vault.put('message', userMsg, { ephemeralOnly })
+      await store.put('message', userMsg, { ephemeralOnly })
       history = [...history, userMsg]
       setComposer('')
       setAttachments([])
     }
 
-    refreshFromVault(vault)
+    refreshFromStore(store)
     const lastUser = [...history].reverse().find((m) => m.role === 'user')
     if (!lastUser || !convId) return
 
@@ -915,6 +844,10 @@ export function LokosCloudApp() {
         }),
         signal: ctl.signal
       })
+      if (res.status === 401) {
+        await handleExpiredSession()
+        return
+      }
       if (!res.ok || !res.body) {
         const err = (await res.json().catch(() => ({}))) as { error?: { message?: string } }
         throw new Error(err.error?.message || `HTTP ${res.status}`)
@@ -986,8 +919,8 @@ export function LokosCloudApp() {
         createdAt: Date.now()
       }
 
-      await vault.put('message', assistantMsg, { ephemeralOnly })
-      refreshFromVault(vault)
+      await store.put('message', assistantMsg, { ephemeralOnly })
+      refreshFromStore(store)
       pushLog(
         'info',
         'chat.complete',
@@ -1034,8 +967,8 @@ export function LokosCloudApp() {
             ephemeral: ephemeralOnly,
             createdAt: Date.now()
           }
-          await vault.put('message', partialMsg, { ephemeralOnly })
-          refreshFromVault(vault)
+          await store.put('message', partialMsg, { ephemeralOnly })
+          refreshFromStore(store)
         }
         pushLog('warn', 'chat.stopped', `Stopped generation (${reqId}) — preserved partial output`)
       } else {
@@ -1091,135 +1024,31 @@ export function LokosCloudApp() {
     }
   }
 
-  /* ==================== 1. Boot & Auth Screens ==================== */
+  /* ==================== 1. Boot & Device Sync Confirmation ==================== */
 
   if (booting) {
     return (
       <div className="flex flex-1 items-center justify-center bg-[var(--bg-canvas)] text-[13px] text-[var(--fg-muted)]">
         <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--accent)]" />
-        Initializing workspace…
+        Loading your workspace…
       </div>
     )
   }
 
-  if (pendingSignupKit) {
+  if (!sessionUser) {
     return (
-      <div className="flex flex-1 items-center justify-center overflow-y-auto bg-[var(--bg-canvas)] p-4">
-        <div
-          className="w-full max-w-md space-y-4 border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-6"
-          style={{ borderRadius: 'var(--radius-xl)', boxShadow: 'var(--shadow-popover)' }}
-        >
-          <div className="flex items-center gap-2.5 text-[var(--fg-primary)]">
-            <KeyRound className="h-5 w-5 text-[var(--accent)]" />
-            <h1 className="text-[15px] font-semibold">Save Your Private Account Code</h1>
-          </div>
-
-          <p className="text-[12.5px] leading-relaxed text-[var(--fg-secondary)]">
-            You chose a <strong>zero-email private account</strong>. Your conversations and files
-            are end-to-end encrypted with your password — save both values below because they are
-            shown only once.
-          </p>
-
-          <div
-            className="space-y-2 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 font-mono text-[12px]"
-            style={{ borderRadius: 'var(--radius-md)' }}
-          >
-            <div className="text-[10px] tracking-wider text-[var(--fg-muted)] uppercase">
-              Account Code
-            </div>
-            <div className="select-all text-[14px] font-semibold text-[var(--accent)]">
-              {pendingSignupKit.accountCode}
-            </div>
-            <div className="pt-1 text-[10px] tracking-wider text-[var(--fg-muted)] uppercase">
-              Recovery Password
-            </div>
-            <div className="select-all break-all text-[var(--fg-primary)]">
-              {pendingSignupKit.password}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard.writeText(
-                  `Account Code: ${pendingSignupKit.accountCode}\nRecovery Password: ${pendingSignupKit.password}`
-                )
-                setCopiedCode(true)
-              }}
-              className="flex h-9 items-center justify-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
-              style={{ borderRadius: 'var(--radius-sm)' }}
-            >
-              {copiedCode ? (
-                <Check className="h-3.5 w-3.5 text-[var(--ok)]" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              {copiedCode ? 'Copied' : 'Copy Both'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                const text = [
-                  'LOKOS — PRIVATE ACCOUNT RECOVERY KIT',
-                  '====================================',
-                  `Created: ${new Date().toISOString()}`,
-                  '',
-                  `Account Code:      ${pendingSignupKit.accountCode}`,
-                  `Recovery Password: ${pendingSignupKit.password}`
-                ].join('\n')
-                const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
-                const url = URL.createObjectURL(blob)
-                const a = document.createElement('a')
-                a.href = url
-                a.download = `lokos-key-${pendingSignupKit.accountCode.slice(0, 8)}.txt`
-                a.click()
-                URL.revokeObjectURL(url)
-              }}
-              className="flex h-9 items-center justify-center gap-1.5 border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[12.5px] font-medium text-[var(--accent)] cursor-pointer"
-              style={{ borderRadius: 'var(--radius-sm)' }}
-            >
-              <Download className="h-3.5 w-3.5" />
-              Download .txt
-            </button>
-          </div>
-
-          <label
-            className="flex cursor-pointer items-start gap-2.5 border border-[var(--border-hairline)] bg-[var(--bg-surface)]/50 p-3 text-[12px] text-[var(--fg-secondary)]"
-            style={{ borderRadius: 'var(--radius-md)' }}
-          >
-            <input
-              type="checkbox"
-              checked={confirmedSavedCode}
-              onChange={(e) => setConfirmedSavedCode(e.target.checked)}
-              className="mt-0.5 accent-[var(--accent)]"
-            />
-            <span>I saved my Account Code and Recovery Password in a safe place.</span>
-          </label>
-
-          {authError && <p className="text-[12px] text-[var(--danger)]">{authError}</p>}
-
-          <button
-            type="button"
-            disabled={!confirmedSavedCode || authBusy}
-            onClick={() => void finishCodeSignupLogin()}
-            className="flex h-9.5 w-full items-center justify-center gap-2 bg-[var(--accent)] text-[13px] font-medium text-[var(--accent-fg)] disabled:opacity-40 cursor-pointer"
-            style={{ borderRadius: 'var(--radius-sm)' }}
-          >
-            {authBusy && <Loader2 className="h-4 w-4 animate-spin" />}
-            Continue to Workspace
-          </button>
-        </div>
+      <div className="flex flex-1 items-center justify-center bg-[var(--bg-canvas)] text-[13px] text-[var(--fg-muted)]">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--accent)]" />
+        Redirecting to sign in…
       </div>
     )
   }
 
-  if (sessionUser && !vault) {
+  if (!store) {
     return (
       <div className="flex flex-1 items-center justify-center bg-[var(--bg-canvas)] p-4">
         <form
-          onSubmit={(e) => void handleUnlockExistingSession(e)}
+          onSubmit={(e) => void handleConfirmDevicePassword(e)}
           className="w-full max-w-sm space-y-4 border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-6"
           style={{ borderRadius: 'var(--radius-xl)', boxShadow: 'var(--shadow-popover)' }}
         >
@@ -1227,7 +1056,7 @@ export function LokosCloudApp() {
             <div className="flex items-center gap-2">
               <Lock className="h-4 w-4 text-[var(--accent)]" />
               <h1 className="text-[15px] font-semibold text-[var(--fg-primary)]">
-                Unlock Workspace
+                Verify Account Password
               </h1>
             </div>
             <button
@@ -1235,21 +1064,19 @@ export function LokosCloudApp() {
               onClick={() => void handleLogout()}
               className="text-[12px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
             >
-              Switch account
+              Sign out
             </button>
           </div>
           <p className="text-[12.5px] leading-relaxed text-[var(--fg-secondary)]">
             Signed in as{' '}
-            <strong className="text-[var(--fg-primary)]">
-              {sessionUser.email || `Vault ${sessionUser.id.slice(0, 6)}`}
-            </strong>
-            . Enter your password to decrypt your local vault.
+            <strong className="text-[var(--fg-primary)]">@{sessionUser.username}</strong>. Confirm
+            your password once to restore encrypted conversations on this browser.
           </p>
           <input
             type="password"
             value={pwInput}
             onChange={(e) => setPwInput(e.target.value)}
-            placeholder="Password"
+            placeholder="Account password"
             autoFocus
             className="h-9.5 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[13px] text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
             style={{ borderRadius: 'var(--radius-sm)' }}
@@ -1262,219 +1089,9 @@ export function LokosCloudApp() {
             style={{ borderRadius: 'var(--radius-sm)' }}
           >
             {authBusy && <Loader2 className="h-4 w-4 animate-spin" />}
-            Unlock
+            Continue as @{sessionUser.username}
           </button>
         </form>
-      </div>
-    )
-  }
-
-  if (!vault) {
-    return (
-      <div className="flex flex-1 items-center justify-center overflow-y-auto bg-[var(--bg-canvas)] p-4">
-        <div
-          className="w-full max-w-[390px] space-y-5 border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-6"
-          style={{ borderRadius: 'var(--radius-xl)', boxShadow: 'var(--shadow-popover)' }}
-        >
-          <div className="flex items-center gap-2.5">
-            <LokosLogo className="h-7 w-7" />
-            <div>
-              <h1 className="text-[16px] font-semibold tracking-tight text-[var(--fg-primary)]">
-                Lokos
-              </h1>
-              <p className="text-[12px] text-[var(--fg-muted)]">
-                End-to-end encrypted AI workspace
-              </p>
-            </div>
-          </div>
-
-          <div
-            className="grid grid-cols-2 border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-0.75 text-[12.5px]"
-            style={{ borderRadius: 'var(--radius-sm)' }}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('login')
-                setAuthError(null)
-              }}
-              className={clsx(
-                'py-1.5 transition-colors cursor-pointer',
-                authMode === 'login'
-                  ? 'bg-[var(--bg-elevated)] font-medium text-[var(--fg-primary)]'
-                  : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
-              )}
-              style={{ borderRadius: 'calc(var(--radius-sm) - 2px)' }}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('signup')
-                setAuthError(null)
-              }}
-              className={clsx(
-                'py-1.5 transition-colors cursor-pointer',
-                authMode === 'signup'
-                  ? 'bg-[var(--bg-elevated)] font-medium text-[var(--fg-primary)]'
-                  : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
-              )}
-              style={{ borderRadius: 'calc(var(--radius-sm) - 2px)' }}
-            >
-              Create Account
-            </button>
-          </div>
-
-          {authMode === 'login' ? (
-            <form onSubmit={(e) => void handleLogin(e)} className="space-y-3">
-              <div>
-                <label className="mb-1 block text-[12px] text-[var(--fg-secondary)]">
-                  Email or Account Code
-                </label>
-                <input
-                  value={identInput}
-                  onChange={(e) => setIdentInput(e.target.value)}
-                  placeholder="you@example.com or LKS-XXXX-…"
-                  spellCheck={false}
-                  className="h-9.5 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[13px] text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
-                  style={{ borderRadius: 'var(--radius-sm)' }}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[12px] text-[var(--fg-secondary)]">
-                  Password
-                </label>
-                <input
-                  type="password"
-                  value={pwInput}
-                  onChange={(e) => setPwInput(e.target.value)}
-                  placeholder="Enter your password"
-                  className="h-9.5 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[13px] text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
-                  style={{ borderRadius: 'var(--radius-sm)' }}
-                />
-              </div>
-              {authError && <p className="text-[12px] text-[var(--danger)]">{authError}</p>}
-              <button
-                type="submit"
-                disabled={authBusy || !identInput.trim() || !pwInput}
-                className="flex h-9.5 w-full items-center justify-center gap-2 bg-[var(--accent)] text-[13px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-40 cursor-pointer"
-                style={{ borderRadius: 'var(--radius-sm)' }}
-              >
-                {authBusy && <Loader2 className="h-4 w-4 animate-spin" />}
-                Sign In
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={(e) => void handleSignup(e)} className="space-y-3.5">
-              {/* Classic Email vs Private Account Code selector */}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSignupMethod('email')
-                    setAuthError(null)
-                  }}
-                  className={clsx(
-                    'flex items-center justify-center gap-1.5 border py-2 text-[12px] transition-colors cursor-pointer',
-                    signupMethod === 'email'
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-secondary)]'
-                  )}
-                  style={{ borderRadius: 'var(--radius-sm)' }}
-                >
-                  <Mail className="h-3.5 w-3.5" />
-                  <span>Email &amp; Password</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSignupMethod('code')
-                    setAuthError(null)
-                  }}
-                  className={clsx(
-                    'flex items-center justify-center gap-1.5 border py-2 text-[12px] transition-colors cursor-pointer',
-                    signupMethod === 'code'
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-secondary)]'
-                  )}
-                  style={{ borderRadius: 'var(--radius-sm)' }}
-                >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  <span>Account Code</span>
-                </button>
-              </div>
-
-              {signupMethod === 'email' ? (
-                <div>
-                  <label className="mb-1 block text-[12px] text-[var(--fg-secondary)]">
-                    Email Address
-                  </label>
-                  <input
-                    type="email"
-                    value={emailInput}
-                    onChange={(e) => setEmailInput(e.target.value)}
-                    placeholder="you@example.com"
-                    className="h-9.5 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[13px] text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
-                    style={{ borderRadius: 'var(--radius-sm)' }}
-                  />
-                </div>
-              ) : (
-                <p className="text-[11.5px] leading-relaxed text-[var(--fg-muted)]">
-                  No email needed — we&apos;ll generate a private <strong>LKS-…</strong> Account
-                  Code paired with your Recovery Password.
-                </p>
-              )}
-
-              <div>
-                <div className="mb-1 flex items-center justify-between text-[12px]">
-                  <span className="text-[var(--fg-secondary)]">
-                    {signupMethod === 'email' ? 'Password (8+ chars)' : 'Recovery Password (12+ chars)'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const chars =
-                        'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789!@#$%&*'
-                      const bytes = crypto.getRandomValues(new Uint8Array(18))
-                      setPwInput(Array.from(bytes, (b) => chars[b % chars.length]).join(''))
-                    }}
-                    className="text-[11.5px] text-[var(--accent)] hover:underline cursor-pointer"
-                  >
-                    Generate strong
-                  </button>
-                </div>
-                <input
-                  type={signupMethod === 'email' ? 'password' : 'text'}
-                  value={pwInput}
-                  onChange={(e) => setPwInput(e.target.value)}
-                  placeholder={
-                    signupMethod === 'email' ? 'At least 8 characters…' : 'At least 12 characters…'
-                  }
-                  spellCheck={false}
-                  className="h-9.5 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[13px] text-[var(--fg-primary)] outline-none focus:border-[var(--accent)]"
-                  style={{ borderRadius: 'var(--radius-sm)' }}
-                />
-              </div>
-
-              {authError && <p className="text-[12px] text-[var(--danger)]">{authError}</p>}
-
-              <button
-                type="submit"
-                disabled={
-                  authBusy ||
-                  pwInput.length < (signupMethod === 'email' ? 8 : 12) ||
-                  (signupMethod === 'email' && !emailInput.trim())
-                }
-                className="flex h-9.5 w-full items-center justify-center gap-2 bg-[var(--accent)] text-[13px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-40 cursor-pointer"
-                style={{ borderRadius: 'var(--radius-sm)' }}
-              >
-                {authBusy && <Loader2 className="h-4 w-4 animate-spin" />}
-                {signupMethod === 'email' ? 'Create Account' : 'Generate Private Account'}
-              </button>
-            </form>
-          )}
-        </div>
       </div>
     )
   }
@@ -1524,8 +1141,9 @@ export function LokosCloudApp() {
         conversations={conversations}
         folders={folders}
         activeConvId={activeConvId}
-        userId={vault.userId}
-        userEmail={sessionUser?.email}
+        username={sessionUser.username}
+        userEmail={sessionUser.email}
+        avatarDataUrl={sessionUser.avatarDataUrl}
         usedBytes={quota.usedBytes}
         quotaBytes={quota.quotaBytes}
         nerdMode={settings.nerdMode}
@@ -1545,43 +1163,54 @@ export function LokosCloudApp() {
         onPinConversation={async (id, pinned) => {
           const hit = conversations.find((c) => c.id === id)
           if (!hit) return
-          await vault.put('conversation', { ...hit, pinned, updatedAt: Date.now() })
-          refreshFromVault(vault)
+          await store.put('conversation', { ...hit, pinned, updatedAt: Date.now() })
+          refreshFromStore(store)
         }}
         onMoveConversationToFolder={async (id, folderId) => {
           const hit = conversations.find((c) => c.id === id)
           if (!hit) return
-          await vault.put('conversation', { ...hit, folderId, updatedAt: Date.now() })
-          refreshFromVault(vault)
+          await store.put('conversation', { ...hit, folderId, updatedAt: Date.now() })
+          refreshFromStore(store)
         }}
         onRenameConversation={async (id, title) => {
           const hit = conversations.find((c) => c.id === id)
           if (!hit) return
-          await vault.put('conversation', { ...hit, title, updatedAt: Date.now() })
-          refreshFromVault(vault)
+          await store.put('conversation', { ...hit, title, updatedAt: Date.now() })
+          refreshFromStore(store)
         }}
         onDeleteConversation={async (id) => {
           const hit = conversations.find((c) => c.id === id)
           for (const m of messages.filter((x) => x.conversationId === id)) {
-            await vault.remove(m.id, 'message', { ephemeralOnly: m.ephemeral })
+            await store.remove(m.id, 'message', { ephemeralOnly: m.ephemeral })
           }
-          await vault.remove(id, 'conversation', { ephemeralOnly: hit?.ephemeral })
+          await store.remove(id, 'conversation', { ephemeralOnly: hit?.ephemeral })
           if (activeConvId === id) setActiveConvId(null)
-          refreshFromVault(vault)
+          refreshFromStore(store)
         }}
         onCreateFolder={async (name) => {
           const now = Date.now()
-          await vault.put('folder', { id: uid('fld'), name, createdAt: now, updatedAt: now })
-          refreshFromVault(vault)
+          await store.put('folder', { id: uid('fld'), name, createdAt: now, updatedAt: now })
+          refreshFromStore(store)
         }}
         onDeleteFolder={async (folderId) => {
           for (const c of conversations.filter((x) => x.folderId === folderId)) {
-            await vault.put('conversation', { ...c, folderId: null })
+            await store.put('conversation', { ...c, folderId: null })
           }
-          await vault.remove(folderId, 'folder')
-          refreshFromVault(vault)
+          await store.remove(folderId, 'folder')
+          refreshFromStore(store)
         }}
-        onSelectView={(next) => setView(next)}
+        onSelectView={(next) => {
+          if (next === 'settings') setSettingsTab('general')
+          setView(next)
+        }}
+        onOpenAccountSettings={() => {
+          setSettingsTab('account')
+          setView('settings')
+        }}
+        onOpenProvidersSettings={() => {
+          setSettingsTab('providers')
+          setView('settings')
+        }}
         onLogout={() => void handleLogout()}
       />
 
@@ -1589,6 +1218,15 @@ export function LokosCloudApp() {
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {view === 'settings' ? (
           <SettingsWorkspace
+            account={{
+              id: sessionUser.id,
+              username: sessionUser.username,
+              email: sessionUser.email,
+              avatarDataUrl: sessionUser.avatarDataUrl,
+              createdAt: sessionUser.createdAt
+            }}
+            initialTab={settingsTab}
+            conversationCount={conversations.length}
             settings={settings}
             providers={providers}
             models={models}
@@ -1608,6 +1246,41 @@ export function LokosCloudApp() {
                 )
               }
             }}
+            onUpdateAccountProfile={async (patch) => {
+              const res = await fetch('/api/account/profile', {
+                method: 'PATCH',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(patch)
+              })
+              const d = (await res.json()) as {
+                user?: SessionUserInfo
+                error?: { message?: string }
+              }
+              if (!res.ok || !d.user) {
+                notify(d.error?.message || 'Failed to update account profile.')
+                throw new Error(d.error?.message || 'Failed')
+              }
+              setSessionUser(d.user)
+              notify('Account profile updated')
+            }}
+            onDeleteAccount={async (password, confirmUsername) => {
+              const res = await fetch('/api/account', {
+                method: 'DELETE',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ password, confirmUsername })
+              })
+              const d = (await res.json()) as { error?: { message?: string } }
+              if (!res.ok) {
+                notify(d.error?.message || 'Account deletion failed.')
+                throw new Error(d.error?.message || 'Failed')
+              }
+              await clearLocalWorkspaceData()
+              setStore(null)
+              setSessionUser(null)
+              router.replace('/?preview=1')
+              router.refresh()
+            }}
+            onLogout={() => void handleLogout()}
             onAddProvider={async (input: {
               kind: CloudProviderKind
               name: string
@@ -1688,8 +1361,8 @@ export function LokosCloudApp() {
             }}
             onChangeRecoveryPassword={async (cur, next) => {
               try {
-                await vault.changeRecoveryPassword(cur, next)
-                notify('Vault re-encrypted & password updated')
+                await store.changeRecoveryPassword(cur, next)
+                notify('Password updated and history re-encrypted')
               } catch (err) {
                 notify((err as Error).message)
               }
@@ -1774,14 +1447,14 @@ export function LokosCloudApp() {
 
                 <button
                   type="button"
-                  title="Sync encrypted vault"
+                  title="Sync workspace"
                   onClick={async () => {
                     setSyncing(true)
                     try {
-                      const q = await vault.sync()
+                      const q = await store.sync()
                       setQuota(q)
-                      refreshFromVault(vault)
-                      notify('Synced vault')
+                      refreshFromStore(store)
+                      notify('Workspace synced')
                     } catch (err) {
                       notify((err as Error).message)
                     } finally {
@@ -1800,8 +1473,11 @@ export function LokosCloudApp() {
 
                 <button
                   type="button"
-                  title="Settings (⌘,)"
-                  onClick={() => setView('settings')}
+                  title="Account & Settings (⌘,)"
+                  onClick={() => {
+                    setSettingsTab('account')
+                    setView('settings')
+                  }}
                   className="rounded p-1.5 text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
                 >
                   <Settings className="h-3.75 w-3.75" />
@@ -1820,12 +1496,15 @@ export function LokosCloudApp() {
                       gap: 'var(--msg-gap)'
                     }}
                   >
-                    {/* Empty Thread Onboarding */}
+                    {/* Empty Thread Onboarding with Personalized Username Greeting */}
                     {activeMessages.length === 0 && streamingText === null && (
                       <div className="flex flex-col items-center justify-center py-16 text-center">
                         <LokosLogo className="h-10 w-10" />
-                        <h2 className="mt-4 text-[20px] font-semibold tracking-tight text-[var(--fg-primary)]">
-                          {labels.welcomeTitle}
+                        <div className="mt-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 px-3 py-0.75 text-[11.5px] text-[var(--fg-secondary)]">
+                          Signed in as <span className="font-medium text-[var(--fg-primary)]">@{sessionUser.username}</span>
+                        </div>
+                        <h2 className="mt-3 text-[20px] font-semibold tracking-tight text-[var(--fg-primary)]">
+                          {labels.welcomeTitle.replace(/\?$/, `, @${sessionUser.username}?`)}
                         </h2>
                         <p className="mt-1.5 max-w-md text-[13px] text-[var(--fg-muted)]">
                           {labels.welcomeSub}
@@ -1834,7 +1513,10 @@ export function LokosCloudApp() {
                         {providers.length === 0 ? (
                           <button
                             type="button"
-                            onClick={() => setView('settings')}
+                            onClick={() => {
+                              setSettingsTab('providers')
+                              setView('settings')
+                            }}
                             className="mt-5 inline-flex h-8.5 items-center gap-2 bg-[var(--accent)] px-4 text-[12.5px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] cursor-pointer"
                             style={{ borderRadius: 'var(--radius-sm)' }}
                           >
@@ -2065,12 +1747,12 @@ export function LokosCloudApp() {
                                 onClick={async (e) => {
                                   e.stopPropagation()
                                   const nextFb = m.feedback === 'up' ? null : 'up'
-                                  await vault.put(
+                                  await store.put(
                                     'message',
                                     { ...m, feedback: nextFb },
                                     { ephemeralOnly: m.ephemeral }
                                   )
-                                  refreshFromVault(vault)
+                                  refreshFromStore(store)
                                 }}
                                 className={clsx(
                                   'rounded p-1 hover:bg-[var(--bg-hover)] cursor-pointer',
@@ -2088,12 +1770,12 @@ export function LokosCloudApp() {
                                 onClick={async (e) => {
                                   e.stopPropagation()
                                   const nextFb = m.feedback === 'down' ? null : 'down'
-                                  await vault.put(
+                                  await store.put(
                                     'message',
                                     { ...m, feedback: nextFb },
                                     { ephemeralOnly: m.ephemeral }
                                   )
-                                  refreshFromVault(vault)
+                                  refreshFromStore(store)
                                 }}
                                 className={clsx(
                                   'rounded p-1 hover:bg-[var(--bg-hover)] cursor-pointer',
@@ -2240,33 +1922,36 @@ export function LokosCloudApp() {
                   }}
                   onChangeSystemPrompt={async (prompt) => {
                     if (activeConversation) {
-                      await vault.put('conversation', {
+                      await store.put('conversation', {
                         ...activeConversation,
                         systemPrompt: prompt,
                         updatedAt: Date.now()
                       })
-                      refreshFromVault(vault)
+                      refreshFromStore(store)
                     } else {
                       setDraftSystemPrompt(prompt)
                     }
                   }}
                   onSaveCustomPrompt={async (title, content) => {
                     const now = Date.now()
-                    await vault.put('prompt', {
+                    await store.put('prompt', {
                       id: uid('prm'),
                       title,
                       content,
                       createdAt: now,
                       updatedAt: now
                     })
-                    refreshFromVault(vault)
+                    refreshFromStore(store)
                     notify(`Saved prompt "${title}"`)
                   }}
                   onDeleteCustomPrompt={async (id) => {
-                    await vault.remove(id, 'prompt')
-                    refreshFromVault(vault)
+                    await store.remove(id, 'prompt')
+                    refreshFromStore(store)
                   }}
-                  onOpenProvidersSettings={() => setView('settings')}
+                  onOpenProvidersSettings={() => {
+                    setSettingsTab('providers')
+                    setView('settings')
+                  }}
                 />
               </div>
             )}
@@ -2295,7 +1980,7 @@ export function LokosCloudApp() {
                           if (!f) return
                           const text = await f.text()
                           const now = Date.now()
-                          await vault.put('document', {
+                          await store.put('document', {
                             id: uid('doc'),
                             name: f.name,
                             mimeType: f.type || 'text/plain',
@@ -2304,7 +1989,7 @@ export function LokosCloudApp() {
                             createdAt: now,
                             updatedAt: now
                           })
-                          refreshFromVault(vault)
+                          refreshFromStore(store)
                           notify(`Uploaded ${f.name}`)
                         }}
                       />
@@ -2366,7 +2051,7 @@ export function LokosCloudApp() {
                       <button
                         type="button"
                         onClick={async () => {
-                          await vault.put('document', {
+                          await store.put('document', {
                             ...editingDoc,
                             name: docName.trim() || 'untitled.md',
                             content: docBody,
@@ -2374,7 +2059,7 @@ export function LokosCloudApp() {
                             updatedAt: Date.now()
                           })
                           setEditingDoc(null)
-                          refreshFromVault(vault)
+                          refreshFromStore(store)
                           notify('Document saved')
                         }}
                         className="h-8 bg-[var(--accent)] px-3.5 text-[12px] font-medium text-[var(--accent-fg)] cursor-pointer"
@@ -2444,8 +2129,8 @@ export function LokosCloudApp() {
                           <button
                             type="button"
                             onClick={async () => {
-                              await vault.remove(d.id, 'document')
-                              refreshFromVault(vault)
+                              await store.remove(d.id, 'document')
+                              refreshFromStore(store)
                             }}
                             className="rounded p-1 text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
                           >
@@ -2505,7 +2190,7 @@ export function LokosCloudApp() {
                     type="button"
                     onClick={async () => {
                       if (!newMemKey.trim() || !newMemContent.trim()) return
-                      await vault.put('memory', {
+                      await store.put('memory', {
                         id: uid('mem'),
                         key: newMemKey.trim(),
                         content: newMemContent.trim(),
@@ -2516,7 +2201,7 @@ export function LokosCloudApp() {
                       } satisfies MemoryItem)
                       setNewMemKey('')
                       setNewMemContent('')
-                      refreshFromVault(vault)
+                      refreshFromStore(store)
                     }}
                     className="h-8.5 bg-[var(--accent)] px-4 text-[12.5px] font-medium text-[var(--accent-fg)] cursor-pointer"
                     style={{ borderRadius: 'var(--radius-sm)' }}
@@ -2539,8 +2224,8 @@ export function LokosCloudApp() {
                       <button
                         type="button"
                         onClick={async () => {
-                          await vault.remove(m.id, 'memory')
-                          refreshFromVault(vault)
+                          await store.remove(m.id, 'memory')
+                          refreshFromStore(store)
                         }}
                         className="rounded p-1 text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
                       >

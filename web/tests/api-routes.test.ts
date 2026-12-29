@@ -105,13 +105,13 @@ describe('HTTP Route Handlers: /api/auth/* and /api/blobs/*', () => {
     expect(listed.blobs).toHaveLength(1)
     expect(listed.blobs[0]?.encData).toBe('CIPHERTEXT_V1')
 
-    // List devices and revoke device 2
+    // List devices (1 from signup + 2 explicit device logins = 3) and revoke iPhone Safari
     const devRes = await devicesGet(makeReq('/api/auth/devices', { cookie: cookie1 }))
     const { devices } = (await devRes.json()) as {
       devices: { id: string; current: boolean; deviceLabel: string }[]
     }
-    expect(devices).toHaveLength(2)
-    const other = devices.find((d) => !d.current)!
+    expect(devices).toHaveLength(3)
+    const other = devices.find((d) => d.deviceLabel === 'iPhone Safari')!
     const revRes = await revokeDeviceDelete(
       makeReq(`/api/auth/devices/${other.id}`, { method: 'DELETE', cookie: cookie1 }),
       { params: Promise.resolve({ id: other.id }) }

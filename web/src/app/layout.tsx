@@ -13,8 +13,9 @@ const geistMono = Geist_Mono({
 })
 
 export const metadata: Metadata = {
-  title: 'Lokos',
-  description: 'End-to-End Encrypted AI Development Workspace',
+  title: 'Lokos — One workspace. Every AI model.',
+  description:
+    'Bring your favorite AI models together. Compare responses, build workflows, connect local models, and experience AI without limits.',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
@@ -29,7 +30,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
+  maximumScale: 5,
   viewportFit: 'cover',
   themeColor: '#0D0F12'
 }
@@ -41,7 +42,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       data-theme="dark"
       className={`${geistSans.variable} ${geistMono.variable} dark h-full antialiased`}
     >
-      <body className="flex h-[100dvh] flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--fg-primary)]">
+      <body className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--fg-primary)]">
         {children}
       </body>
     </html>

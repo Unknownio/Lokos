@@ -14,7 +14,15 @@ export function json(data: unknown, status = 200, headers?: HeadersInit): NextRe
 export function errorResponse(e: unknown): NextResponse {
   if (e instanceof AuthError) {
     const status =
-      e.code === 'locked' ? 429 : e.code === 'unauthorized' || e.code === 'invalid_credentials' ? 401 : e.code === 'not_found' ? 404 : 400
+      e.code === 'locked'
+        ? 429
+        : e.code === 'unauthorized' || e.code === 'invalid_credentials'
+          ? 401
+          : e.code === 'not_found'
+            ? 404
+            : e.code === 'username_taken' || e.code === 'email_taken'
+              ? 409
+              : 400
     return json(
       { error: { code: e.code, message: e.message, retryAfterSec: e.retryAfterSec } },
       status,
@@ -77,13 +85,18 @@ export async function requireUser(req: NextRequest) {
   return s
 }
 
-export function setSessionCookie(res: NextResponse, token: string): void {
+export function setSessionCookie(
+  res: NextResponse,
+  token: string,
+  opts?: { rememberMe?: boolean }
+): void {
+  const persistent = opts?.rememberMe ?? true
   res.cookies.set(SESSION_COOKIE, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'strict',
     path: '/',
-    maxAge: Math.floor(SESSION_TTL_MS / 1000)
+    ...(persistent ? { maxAge: Math.floor(SESSION_TTL_MS / 1000) } : {})
   })
 }
 

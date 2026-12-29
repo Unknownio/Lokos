@@ -5,11 +5,12 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
+  Cpu,
   Edit3,
   FileText,
   Folder,
   FolderPlus,
-  Lock,
+  Globe,
   LogOut,
   MoreHorizontal,
   PanelLeftClose,
@@ -18,8 +19,10 @@ import {
   Search,
   Settings,
   Trash2,
+  User,
   X
 } from 'lucide-react'
+import Link from 'next/link'
 import { useMemo, useRef, useState } from 'react'
 import type { ConversationItem, FolderItem } from '@/lib/client-vault'
 import { LokosLogo } from './ProviderLogo'
@@ -34,8 +37,9 @@ export function WorkspaceSidebar({
   conversations,
   folders,
   activeConvId,
-  userId,
+  username,
   userEmail,
+  avatarDataUrl,
   usedBytes,
   quotaBytes,
   nerdMode,
@@ -52,6 +56,8 @@ export function WorkspaceSidebar({
   onCreateFolder,
   onDeleteFolder,
   onSelectView,
+  onOpenAccountSettings,
+  onOpenProvidersSettings,
   onLogout,
   searchInputRef
 }: {
@@ -62,8 +68,9 @@ export function WorkspaceSidebar({
   conversations: ConversationItem[]
   folders: FolderItem[]
   activeConvId: string | null
-  userId: string
+  username: string
   userEmail?: string | null
+  avatarDataUrl?: string | null
   usedBytes: number
   quotaBytes: number
   nerdMode: boolean
@@ -89,6 +96,8 @@ export function WorkspaceSidebar({
   onCreateFolder: (name: string) => void
   onDeleteFolder: (id: string) => void
   onSelectView: (view: ActiveWorkspaceView) => void
+  onOpenAccountSettings: () => void
+  onOpenProvidersSettings: () => void
   onLogout: () => void
   searchInputRef?: React.RefObject<HTMLInputElement | null>
 }) {
@@ -99,6 +108,7 @@ export function WorkspaceSidebar({
   const [menuConvId, setMenuConvId] = useState<string | null>(null)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false)
   const draggingRef = useRef(false)
 
   const filtered = useMemo(() => {
@@ -547,40 +557,127 @@ export function WorkspaceSidebar({
           <kbd className="font-mono text-[10px] text-[var(--fg-muted)]">⌘,</kbd>
         </button>
 
-        {/* User Profile / Encrypted Vault Card */}
-        <div
-          className="mt-1 flex items-center justify-between gap-2 border border-[var(--border-hairline)] bg-[var(--bg-surface)]/75 px-2.5 py-2"
-          style={{ borderRadius: 'var(--radius-md)' }}
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[11.5px] font-semibold uppercase text-[var(--accent)]">
-              {userEmail ? userEmail[0] : <Lock className="h-3.25 w-3.25" />}
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-[12px] font-medium text-[var(--fg-primary)]">
-                  {userEmail || `Vault · ${userId.slice(0, 6)}`}
-                </span>
-                {nerdMode && (
-                  <span className="rounded bg-[var(--accent-soft)] px-1 py-0.25 font-mono text-[9.5px] text-[var(--accent)]">
-                    NERD
-                  </span>
+        {/* User Profile Menu & Identity Card */}
+        <div className="relative mt-1">
+          {profileMenuOpen && (
+            <div
+              onMouseLeave={() => setProfileMenuOpen(false)}
+              className="absolute right-0 bottom-full left-0 z-50 mb-1.5 border border-[var(--border-strong)] bg-[var(--bg-popover)] p-1.5 text-[12px]"
+              style={{
+                borderRadius: 'var(--radius-md)',
+                boxShadow: 'var(--shadow-popover)'
+              }}
+            >
+              <div className="border-b border-[var(--border-hairline)] px-2 py-1.5">
+                <div className="truncate font-semibold text-[var(--fg-primary)]">@{username}</div>
+                {userEmail && (
+                  <div className="truncate text-[11px] text-[var(--fg-muted)]">{userEmail}</div>
                 )}
               </div>
-              <div className="truncate text-[10.5px] text-[var(--fg-muted)]">
-                E2E · {(usedBytes / (1024 * 1024)).toFixed(1)}/{Math.round(quotaBytes / (1024 * 1024))} MB
+
+              <div className="mt-1 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileMenuOpen(false)
+                    onOpenAccountSettings()
+                    onCloseMobile()
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
+                >
+                  <User className="h-3.5 w-3.5" />
+                  <span>Account Settings</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileMenuOpen(false)
+                    onOpenProvidersSettings()
+                    onCloseMobile()
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer"
+                >
+                  <Cpu className="h-3.5 w-3.5" />
+                  <span>Models &amp; Providers</span>
+                </button>
+                <Link
+                  href="/?preview=1"
+                  onClick={() => {
+                    setProfileMenuOpen(false)
+                    onCloseMobile()
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  <span>Product Home</span>
+                </Link>
+              </div>
+
+              <div className="mt-1 border-t border-[var(--border-hairline)] pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileMenuOpen(false)
+                    onLogout()
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Sign Out</span>
+                </button>
               </div>
             </div>
-          </div>
+          )}
 
-          <button
-            type="button"
-            title="Sign out"
-            onClick={onLogout}
-            className="rounded p-1.5 text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--danger)] cursor-pointer"
+          <div
+            className="flex items-center justify-between gap-2 border border-[var(--border-hairline)] bg-[var(--bg-surface)]/75 px-2.5 py-2 transition-colors hover:border-[var(--border-subtle)]"
+            style={{ borderRadius: 'var(--radius-md)' }}
           >
-            <LogOut className="h-3.5 w-3.5" />
-          </button>
+            <button
+              type="button"
+              onClick={() => setProfileMenuOpen((v) => !v)}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+            >
+              {avatarDataUrl ? (
+                <img
+                  src={avatarDataUrl}
+                  alt={`@${username}`}
+                  className="h-7 w-7 shrink-0 rounded-full border border-[var(--border-subtle)] object-cover"
+                />
+              ) : (
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[11.5px] font-semibold uppercase text-[var(--accent)]">
+                  {(username[0] ?? 'U').toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-[12px] font-medium text-[var(--fg-primary)]">
+                    @{username}
+                  </span>
+                  {nerdMode && (
+                    <span className="rounded bg-[var(--accent-soft)] px-1 py-0.25 font-mono text-[9.5px] text-[var(--accent)]">
+                      NERD
+                    </span>
+                  )}
+                </div>
+                <div className="truncate text-[10.5px] text-[var(--fg-muted)]">
+                  {userEmail ||
+                    `${(usedBytes / (1024 * 1024)).toFixed(1)}/${Math.round(
+                      quotaBytes / (1024 * 1024)
+                    )} MB synced`}
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              title="Sign out"
+              onClick={onLogout}
+              className="rounded p-1.5 text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--danger)] cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       </div>
     </div>
