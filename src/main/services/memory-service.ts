@@ -74,8 +74,8 @@ function isTrivialPingOrGreeting(text: string): boolean {
   return /^\s*(?:ping|pong|test|testing|hello|hi|hey|yo|sup|ok|okay)[!?.]*\s*$/i.test(text)
 }
 
-function isAgentProjectPathMemory(m: MemoryItemDTO): boolean {
-  if (m.source === 'agent' && m.category === 'project') return true
+function isAgentScopedMemory(m: MemoryItemDTO): boolean {
+  if (m.source === 'agent') return true
   if (m.category === 'project' && /[A-Za-z]:\\|\/Users\/|\/home\/|\bindex\.html\b/i.test(m.content)) {
     return true
   }
@@ -342,9 +342,13 @@ export class MemoryService {
   buildMemoryContextForPrompt(
     queryText: string,
     maxContextualItems = 14,
-    allowMemoryCheckTag = false
+    allowMemoryCheckTag = false,
+    callerScope: 'chat' | 'agent' = 'chat'
   ): { block: string; items: MemoryItemDTO[] } {
-    const enabled = this.listEnabled()
+    // Never inject Agent tool-execution instructions (e.g. "invoke tools, read/edit files") into tool-less normal AI Chat
+    const enabled = this.listEnabled().filter(
+      (m) => !(callerScope === 'chat' && m.source === 'agent' && m.category === 'instruction')
+    )
     if (enabled.length === 0) return { block: '', items: [] }
 
     const q = queryText.trim()
@@ -354,10 +358,12 @@ export class MemoryService {
     }
 
     const tokens = tokenizeForSearch(q)
-    // Agent/workspace-specific project memories are treated as contextual even if previously auto-pinned,
-    // so an Agent coding session (e.g. C:\Users\...\newyear\index.html) never hijacks unrelated normal chats.
-    const corePinnedItems = enabled.filter((m) => m.pinned && !isAgentProjectPathMemory(m))
-    const contextualPool = enabled.filter((m) => !m.pinned || isAgentProjectPathMemory(m))
+    // All memories created inside Agent sessions (or project filesystem paths) stay contextual in normal AI Chat
+    // even if marked pinned, so Agent sessions never hijack unrelated normal chat windows.
+    const corePinnedItems = enabled.filter(
+      (m) => m.pinned && (callerScope === 'agent' ? !isAgentScopedMemory(m) || m.category === 'instruction' : !isAgentScopedMemory(m))
+    )
+    const contextualPool = enabled.filter((m) => !corePinnedItems.includes(m))
 
     let selectedContextual: MemoryItemDTO[] = []
     if (contextualPool.length > 0 && q) {
@@ -569,10 +575,10 @@ export class MemoryService {
           const tags = Array.isArray(op.tags)
             ? op.tags.map((t) => String(t).trim()).filter(Boolean)
             : []
-          // Project-specific tasks (especially from Agent coding sessions) stay contextual (pinned = false)
-          // so they only activate when relevant keywords match rather than hijacking unrelated chats.
+          // Project-specific tasks and all Agent-sourced memories stay contextual (pinned = false)
+          // so Agent tool/coding sessions never hijack unrelated normal AI Chat windows.
           const pinned =
-            category === 'project'
+            category === 'project' || params.source === 'agent'
               ? false
               : typeof op.pinned === 'boolean'
                 ? op.pinned

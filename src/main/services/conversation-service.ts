@@ -874,13 +874,33 @@ export class ConversationService {
   ): ChatMessage[] {
     const out: ChatMessage[] = []
     const allMsgs = this.loadMessages(conv.id)
-    const relevantRecentText = allMsgs
-      .filter((m) => upToSeqInclusive === undefined || m.seq <= upToSeqInclusive)
-      .slice(-4)
-      .map((m) => m.content)
-      .join('\n')
+    const visibleMsgs = allMsgs.filter(
+      (m) => upToSeqInclusive === undefined || m.seq <= upToSeqInclusive
+    )
+    const latestUserMsg = [...visibleMsgs].reverse().find((m) => m.role === 'user')
+    const latestUserText = latestUserMsg?.content.trim() ?? ''
 
-    const sys = this.buildSystemInstruction(conv, configId, modelId, relevantRecentText)
+    // Bare "ping" connectivity test: respond directly with "Pong!" without dragging prior turns or background memories
+    if (/^ping[!.?\s]*$/i.test(latestUserText) && (latestUserMsg?.attachments.length ?? 0) === 0) {
+      return [
+        {
+          role: 'system',
+          content: [
+            {
+              type: 'text',
+              text: 'The user sent a "ping" connectivity test. Reply immediately and concisely with "Pong!" and nothing else.'
+            }
+          ]
+        },
+        {
+          role: 'user',
+          content: [{ type: 'text', text: latestUserText }]
+        }
+      ]
+    }
+
+    // Score background memory ONLY against the user's current prompt (never against old assistant replies!)
+    const sys = this.buildSystemInstruction(conv, configId, modelId, latestUserText)
     const systemContent = [
       sys,
       webSearchContext

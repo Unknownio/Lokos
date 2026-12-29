@@ -3,10 +3,14 @@ import { and, eq, gt, lt, ne, sql } from 'drizzle-orm'
 import type { Db } from '@/db'
 import { encBlobs, sessions, users, type UserRow } from '@/db/schema'
 import {
+  decryptSecret,
+  encryptSecret,
   generateAccountCode,
   hashAccountCode,
+  hashEmail,
   hashPassword,
   newOpaqueToken,
+  normalizeEmail,
   sha256Hex,
   verifyPassword
 } from '@/lib/crypto'
@@ -14,10 +18,12 @@ import {
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const SESSION_TOUCH_MS = 60 * 60 * 1000
 export const MAX_FAILED_BEFORE_LOCK = 5
-export const MIN_PASSWORD_LENGTH = 12
+export const MIN_PASSWORD_LENGTH = 8
 
 export type AuthErrorCode =
   | 'invalid_credentials'
+  | 'email_taken'
+  | 'invalid_email'
   | 'locked'
   | 'weak_password'
   | 'incomplete_reencryption'
@@ -41,40 +47,102 @@ export interface KdfParams {
 
 export interface PublicUser extends KdfParams {
   id: string
+  email: string | null
   keyCheck: string | null
+}
+
+let emailColumnsEnsured = false
+async function ensureEmailColumns(db: Db): Promise<void> {
+  if (emailColumnsEnsured) return
+  try {
+    await db.execute(
+      sql`ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "email_hash" text;
+          ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "enc_email" text;
+          CREATE UNIQUE INDEX IF NOT EXISTS "users_email_idx" ON "users" USING btree ("email_hash");`
+    )
+    emailColumnsEnsured = true
+  } catch {
+    // Table already up to date
+  }
+}
+
+function safeDecryptEmail(encEmail: string | null): string | null {
+  if (!encEmail) return null
+  try {
+    return decryptSecret(encEmail)
+  } catch {
+    return null
+  }
 }
 
 const toPublic = (u: UserRow): PublicUser => ({
   id: u.id,
+  email: safeDecryptEmail(u.encEmail ?? null),
   kdfSalt: u.kdfSalt,
   kdfIterations: u.kdfIterations,
   keyCheck: u.keyCheck
 })
 
-function assertStrongPassword(pw: string): void {
-  if (pw.length < MIN_PASSWORD_LENGTH) {
-    throw new AuthError(
-      'weak_password',
-      `Recovery password must be at least ${MIN_PASSWORD_LENGTH} characters.`
-    )
+function assertStrongPassword(pw: string, minLen = MIN_PASSWORD_LENGTH): void {
+  if (pw.length < minLen) {
+    throw new AuthError('weak_password', `Password must be at least ${minLen} characters.`)
   }
+}
+
+function validateOptionalEmail(raw?: string | null): string | null {
+  const clean = raw ? normalizeEmail(raw) : ''
+  if (!clean) return null
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean) || clean.length > 254) {
+    throw new AuthError('invalid_email', 'Enter a valid email address.')
+  }
+  return clean
 }
 
 let dummyHash: Promise<string> | null = null
 const getDummyHash = () => (dummyHash ??= hashPassword('lokos-dummy-password-for-timing'))
 
-/** Creates an account. The Account Code is returned ONCE and never stored in plain text. */
+/**
+ * Creates an account either traditionally (with `email` + `password`) OR anonymously
+ * (Account Code + Recovery Password). Every account also receives an Account Code as backup.
+ */
 export async function signup(
   db: Db,
-  input: { password: string; kdfSalt: string; kdfIterations: number; keyCheck: string }
+  input: {
+    email?: string | null
+    password: string
+    kdfSalt: string
+    kdfIterations: number
+    keyCheck: string
+  }
 ): Promise<{ accountCode: string; user: PublicUser }> {
-  assertStrongPassword(input.password)
+  await ensureEmailColumns(db)
+  const cleanEmail = validateOptionalEmail(input.email)
+  // Require 12+ chars for code-only recovery accounts, 8+ chars for email+password accounts
+  assertStrongPassword(input.password, cleanEmail ? 8 : 12)
+
+  let emailHash: string | null = null
+  let encEmail: string | null = null
+  if (cleanEmail) {
+    emailHash = hashEmail(cleanEmail)
+    const [existing] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.emailHash, emailHash))
+      .limit(1)
+    if (existing) {
+      throw new AuthError('email_taken', 'An account with this email already exists.')
+    }
+    encEmail = encryptSecret(cleanEmail)
+  }
+
   const accountCode = generateAccountCode()
   const [row] = await db
     .insert(users)
     .values({
       id: randomUUID(),
       accountCodeHash: hashAccountCode(accountCode),
+      emailHash,
+      encEmail,
       pwHash: await hashPassword(input.password),
       kdfSalt: input.kdfSalt,
       kdfIterations: input.kdfIterations,
@@ -103,24 +171,45 @@ async function createSession(
     lastSeen: now,
     expiresAt
   })
-  // opportunistic cleanup of this user's expired sessions
   await db.delete(sessions).where(and(eq(sessions.userId, userId), lt(sessions.expiresAt, now)))
   return { token, sessionId: id, expiresAt }
 }
 
+/** Signs in with EITHER Email + Password OR Account Code + Password. */
 export async function login(
   db: Db,
-  input: { accountCode: string; password: string; deviceLabel?: string }
+  input: {
+    accountCode?: string
+    email?: string
+    identifier?: string
+    password: string
+    deviceLabel?: string
+  }
 ): Promise<{ token: string; sessionId: string; expiresAt: number; user: PublicUser }> {
-  const [user] = await db
-    .select()
-    .from(users)
-    .where(eq(users.accountCodeHash, hashAccountCode(input.accountCode)))
-    .limit(1)
+  await ensureEmailColumns(db)
+  const rawIdent = (input.identifier ?? input.email ?? input.accountCode ?? '').trim()
+  const isEmailLogin = rawIdent.includes('@')
+
+  const [user] = rawIdent
+    ? await db
+        .select()
+        .from(users)
+        .where(
+          isEmailLogin
+            ? eq(users.emailHash, hashEmail(rawIdent))
+            : eq(users.accountCodeHash, hashAccountCode(rawIdent))
+        )
+        .limit(1)
+    : []
 
   if (!user) {
-    await verifyPassword(input.password, await getDummyHash()) // equalize timing
-    throw new AuthError('invalid_credentials', 'Invalid Account Code or Recovery Password.')
+    await verifyPassword(input.password, await getDummyHash())
+    throw new AuthError(
+      'invalid_credentials',
+      isEmailLogin
+        ? 'Invalid email or password.'
+        : 'Invalid Account Code or Recovery Password.'
+    )
   }
 
   const now = Date.now()
@@ -143,7 +232,12 @@ export async function login(
       .update(users)
       .set({ failedLogins: failed, lockedUntil: lockMs ? now + lockMs : 0 })
       .where(eq(users.id, user.id))
-    throw new AuthError('invalid_credentials', 'Invalid Account Code or Recovery Password.')
+    throw new AuthError(
+      'invalid_credentials',
+      isEmailLogin
+        ? 'Invalid email or password.'
+        : 'Invalid Account Code or Recovery Password.'
+    )
   }
 
   if (user.failedLogins > 0 || user.lockedUntil > 0) {
@@ -158,6 +252,7 @@ export async function getSessionUser(
   token: string | undefined
 ): Promise<{ user: PublicUser; sessionId: string } | null> {
   if (!token) return null
+  await ensureEmailColumns(db)
   const now = Date.now()
   const [row] = await db
     .select({ session: sessions, user: users })
@@ -210,10 +305,6 @@ export interface ReencryptedBlob {
   iv: string
 }
 
-/**
- * Changes the Recovery Password. The browser derives a NEW E2E key and re-encrypts every blob;
- * we refuse the change unless ALL live blobs are supplied (prevents permanent data loss).
- */
 export async function changePassword(
   db: Db,
   input: {
@@ -227,11 +318,12 @@ export async function changePassword(
     blobs: ReencryptedBlob[]
   }
 ): Promise<void> {
-  assertStrongPassword(input.newPassword)
+  await ensureEmailColumns(db)
   const [user] = await db.select().from(users).where(eq(users.id, input.userId)).limit(1)
   if (!user) throw new AuthError('not_found', 'Account not found.')
+  assertStrongPassword(input.newPassword, user.emailHash ? 8 : 12)
   if (!(await verifyPassword(input.currentPassword, user.pwHash))) {
-    throw new AuthError('invalid_credentials', 'Current Recovery Password is incorrect.')
+    throw new AuthError('invalid_credentials', 'Current password is incorrect.')
   }
   const newHash = await hashPassword(input.newPassword)
   const now = Date.now()
@@ -275,5 +367,3 @@ export async function changePassword(
       .where(and(eq(sessions.userId, input.userId), ne(sessions.id, input.currentSessionId)))
   })
 }
-
-export const _sql = sql

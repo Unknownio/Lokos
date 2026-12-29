@@ -2263,7 +2263,7 @@ export class AgentService {
     }
 
     if (s.memoryEnabled) {
-      const { block } = this.memory.buildMemoryContextForPrompt(currentPrompt)
+      const { block } = this.memory.buildMemoryContextForPrompt(currentPrompt, 14, false, 'agent')
       if (block) {
         parts.push(block)
       }

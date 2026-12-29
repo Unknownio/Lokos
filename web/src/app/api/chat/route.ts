@@ -33,6 +33,7 @@ const chatBody = z.object({
   temperature: z.number().min(0).max(2).optional(),
   maxOutputTokens: z.number().int().min(16).max(32_768).optional(),
   enableMcpSearch: z.boolean().optional(),
+  forceMcpSearch: z.boolean().optional(),
   mcpUrl: z.string().max(500).optional()
 })
 

@@ -8,6 +8,13 @@
       "when": 1798061467970,
       "tag": "0000_outgoing_zarda",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798502390136,
+      "tag": "0001_short_moon_knight",
+      "breakpoints": true
     }
   ]
 }

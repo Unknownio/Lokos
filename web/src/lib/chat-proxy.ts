@@ -95,6 +95,7 @@ export async function streamProviderChat(
     temperature?: number
     maxOutputTokens?: number
     enableMcpSearch?: boolean
+    forceMcpSearch?: boolean
     mcpUrl?: string
   },
   emit: (ev: StreamProxyEvent) => void,
@@ -102,7 +103,12 @@ export async function streamProviderChat(
 ): Promise<void> {
   const { row, apiKey } = await getDecryptedProvider(db, userId, input.providerId)
   const base = row.baseUrl.replace(/\/+$/, '')
-  await assertSafeUpstreamUrl(base)
+  const isDevLocal =
+    process.env.NODE_ENV === 'development' &&
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(base)
+  if (!isDevLocal) {
+    await assertSafeUpstreamUrl(base)
+  }
 
   const startedAt = performance.now()
   let firstTokenMs: number | null = null
@@ -110,9 +116,11 @@ export async function streamProviderChat(
 
   const messages = input.messages.map((m) => ({ ...m }))
   const lastUserIdx = [...messages].map((m) => m.role).lastIndexOf('user')
-  if (input.enableMcpSearch !== false && lastUserIdx >= 0) {
+  if ((input.forceMcpSearch || input.enableMcpSearch !== false) && lastUserIdx >= 0) {
     const userText = messages[lastUserIdx]!.content
-    const q = detectCurrentInfoQuery(userText)
+    const q = input.forceMcpSearch
+      ? userText.trim().replace(/\s+/g, ' ').slice(0, 240)
+      : detectCurrentInfoQuery(userText)
     if (q) {
       const searchBlock = await searchViaMcp(
         q,
@@ -133,9 +141,27 @@ export async function streamProviderChat(
   let inputTokens: number | null = null
   let outputTokens: number | null = null
 
+  let inReasoningBlock = false
+  const onReasoningDelta = (chunk: string) => {
+    if (!chunk) return
+    if (firstTokenMs === null) firstTokenMs = Math.round(performance.now() - startedAt)
+    if (!inReasoningBlock) {
+      inReasoningBlock = true
+      emit({ type: 'delta', text: '<think>' })
+      totalText += '<think>'
+    }
+    totalText += chunk
+    emit({ type: 'delta', text: chunk })
+  }
+
   const onDelta = (chunk: string) => {
     if (!chunk) return
     if (firstTokenMs === null) firstTokenMs = Math.round(performance.now() - startedAt)
+    if (inReasoningBlock) {
+      inReasoningBlock = false
+      emit({ type: 'delta', text: '</think>\n' })
+      totalText += '</think>\n'
+    }
     totalText += chunk
     emit({ type: 'delta', text: chunk })
   }
@@ -304,12 +330,19 @@ export async function streamProviderChat(
           usage?: { prompt_tokens?: number; completion_tokens?: number }
         }
         const delta = parsed.choices?.[0]?.delta
+        if (delta?.reasoning_content) onReasoningDelta(delta.reasoning_content)
         if (delta?.content) onDelta(delta.content)
         if (parsed.usage) {
           inputTokens = parsed.usage.prompt_tokens ?? inputTokens
           outputTokens = parsed.usage.completion_tokens ?? outputTokens
         }
       }
+    }
+
+    if (inReasoningBlock) {
+      inReasoningBlock = false
+      emit({ type: 'delta', text: '</think>\n' })
+      totalText += '</think>\n'
     }
 
     const finalIn =

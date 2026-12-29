@@ -11,13 +11,14 @@ import {
   signup
 } from '@/lib/auth-service'
 import { BLOB_KINDS, BlobError, deleteBlob, listBlobs, putBlob, usedBytes } from '@/lib/blob-service'
-import { createTestDb } from './helpers/testdb'
+import { createTestDb, TEST_MASTER_KEY } from './helpers/testdb'
 
 const KDF = { kdfSalt: 'c2FsdHNhbHRzYWx0c2FsdA==', kdfIterations: 1000, keyCheck: 'iv.data' }
 const PW = 'a long recovery password'
 
 let db: Db
 beforeAll(async () => {
+  process.env.LOKOS_MASTER_KEY = TEST_MASTER_KEY
   db = await createTestDb()
 })
 
@@ -49,6 +50,36 @@ describe('accounts: Account Code + Recovery Password', () => {
 
     await logout(db, a.token)
     expect(await getSessionUser(db, a.token)).toBeNull()
+  })
+
+  it('supports traditional Email + Password signup & sign-in while encrypting email at rest', async () => {
+    const { user, accountCode } = await signup(db, {
+      email: 'Dev.User@Example.com',
+      password: 'password123',
+      ...KDF
+    })
+    expect(user.email).toBe('dev.user@example.com')
+    expect(accountCode).toMatch(/^LKS-/)
+
+    // Duplicate email is rejected
+    await expect(
+      signup(db, { email: 'dev.user@example.com', password: 'password123', ...KDF })
+    ).rejects.toMatchObject({ code: 'email_taken' })
+
+    // Login via email (case-insensitive)
+    const sess = await login(db, {
+      identifier: 'DEV.USER@example.com',
+      password: 'password123',
+      deviceLabel: 'Desktop'
+    })
+    expect(sess.user.email).toBe('dev.user@example.com')
+
+    // Email is never stored in plaintext in Postgres
+    const dump = JSON.stringify(
+      await db.execute('select email_hash, enc_email from users where id = $1' as never)
+        .catch(() => db.execute('select email_hash, enc_email from users' as never))
+    )
+    expect(dump).not.toContain('dev.user@example.com')
   })
 
   it('rejects wrong credentials and locks the account after 5 failures', async () => {

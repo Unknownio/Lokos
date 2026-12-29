@@ -2,7 +2,15 @@ import { and, eq, gt, sql } from 'drizzle-orm'
 import type { Db } from '@/db'
 import { encBlobs } from '@/db/schema'
 
-export const BLOB_KINDS = ['conversation', 'message', 'document', 'memory', 'settings'] as const
+export const BLOB_KINDS = [
+  'conversation',
+  'message',
+  'document',
+  'memory',
+  'settings',
+  'folder',
+  'prompt'
+] as const
 export type BlobKind = (typeof BLOB_KINDS)[number]
 
 export const MAX_BLOB_BYTES = 5 * 1024 * 1024

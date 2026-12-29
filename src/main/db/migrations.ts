@@ -538,5 +538,14 @@ export const MIGRATIONS: Migration[] = [
            OR LOWER(TRIM(name)) = 'parallel search mcp'
       );
     `
+  },
+  {
+    version: 15,
+    name: 'phase6_isolate_agent_memories_from_normal_chat',
+    sql: `
+      UPDATE memory_items
+      SET pinned = 0
+      WHERE source = 'agent';
+    `
   }
 ]

@@ -1,14 +1,185 @@
 @import "tailwindcss";
+@import "katex/dist/katex.min.css";
 
-:root {
+/* =========================================================================
+   LOKOS WORKSPACE DESIGN TOKENS (Linear + Antigravity + ChatGPT Aesthetic)
+   ========================================================================= */
+
+:root,
+[data-theme="dark"] {
   color-scheme: dark;
-  --bg-canvas: #0b0c10;
-  --bg-surface: #12141c;
-  --bg-elevated: #191c26;
+  --bg-canvas: #0d0f12;
+  --bg-sidebar: #111318;
+  --bg-surface: #15181e;
+  --bg-elevated: #1a1e26;
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-active: rgba(255, 255, 255, 0.075);
+  --bg-user-msg: #181c23;
+  --bg-code: #0a0c0f;
+  --bg-popover: #161920;
+
+  --border-hairline: rgba(255, 255, 255, 0.06);
   --border-subtle: rgba(255, 255, 255, 0.09);
-  --fg-primary: #f3f4f6;
-  --fg-secondary: #9ca3af;
-  --accent: #3b82f6;
+  --border-strong: rgba(255, 255, 255, 0.16);
+
+  --fg-primary: #eceff4;
+  --fg-secondary: #a3abb8;
+  --fg-muted: #6c7483;
+
+  --ok: #22c55e;
+  --ok-soft: rgba(34, 197, 94, 0.12);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.12);
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.12);
+
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-popover: 0 4px 12px rgba(0, 0, 0, 0.45), 0 20px 48px rgba(0, 0, 0, 0.5);
+
+  /* Syntax highlighting tokens (Dark) */
+  --hl-keyword: #93c5fd;
+  --hl-string: #86efac;
+  --hl-number: #fcd34d;
+  --hl-func: #c4b5fd;
+  --hl-comment: #5b6372;
+  --hl-attr: #7dd3fc;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #ffffff;
+  --bg-sidebar: #f7f8fa;
+  --bg-surface: #f3f4f7;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(15, 23, 42, 0.045);
+  --bg-active: rgba(15, 23, 42, 0.08);
+  --bg-user-msg: #f2f4f7;
+  --bg-code: #f6f8fa;
+  --bg-popover: #ffffff;
+
+  --border-hairline: rgba(15, 23, 42, 0.065);
+  --border-subtle: rgba(15, 23, 42, 0.11);
+  --border-strong: rgba(15, 23, 42, 0.2);
+
+  --fg-primary: #111827;
+  --fg-secondary: #4b5563;
+  --fg-muted: #7c8594;
+
+  --ok: #16a34a;
+  --ok-soft: rgba(22, 163, 74, 0.1);
+  --warn: #d97706;
+  --warn-soft: rgba(217, 119, 6, 0.1);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.1);
+
+  --shadow-soft: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 20px rgba(15, 23, 42, 0.06);
+  --shadow-popover: 0 4px 12px rgba(15, 23, 42, 0.08), 0 16px 40px rgba(15, 23, 42, 0.12);
+
+  /* Syntax highlighting tokens (Light) */
+  --hl-keyword: #1d4ed8;
+  --hl-string: #15803d;
+  --hl-number: #b45309;
+  --hl-func: #6d28d9;
+  --hl-comment: #8b949e;
+  --hl-attr: #0369a1;
+}
+
+/* Restraint-first Accent Palettes */
+:root,
+[data-accent="blue"] {
+  --accent: #4f8cff;
+  --accent-hover: #3b7bf6;
+  --accent-soft: rgba(79, 140, 255, 0.13);
+  --accent-fg: #ffffff;
+}
+[data-accent="indigo"] {
+  --accent: #6e7bf2;
+  --accent-hover: #5b68e6;
+  --accent-soft: rgba(110, 123, 242, 0.14);
+  --accent-fg: #ffffff;
+}
+[data-accent="emerald"] {
+  --accent: #2bb673;
+  --accent-hover: #229e63;
+  --accent-soft: rgba(43, 182, 115, 0.14);
+  --accent-fg: #ffffff;
+}
+[data-accent="violet"] {
+  --accent: #9b7bf7;
+  --accent-hover: #8865ee;
+  --accent-soft: rgba(155, 123, 247, 0.14);
+  --accent-fg: #ffffff;
+}
+[data-accent="amber"] {
+  --accent: #e59a2d;
+  --accent-hover: #d18920;
+  --accent-soft: rgba(229, 154, 45, 0.14);
+  --accent-fg: #0d0f12;
+}
+[data-accent="rose"] {
+  --accent: #e6647a;
+  --accent-hover: #d65067;
+  --accent-soft: rgba(230, 100, 122, 0.14);
+  --accent-fg: #ffffff;
+}
+
+/* Corner Radius Scales */
+:root,
+[data-corners="medium"] {
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 13px;
+  --radius-xl: 16px;
+}
+[data-corners="sharp"] {
+  --radius-sm: 3px;
+  --radius-md: 5px;
+  --radius-lg: 7px;
+  --radius-xl: 9px;
+}
+[data-corners="soft"] {
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 22px;
+}
+
+/* Font Size Scales */
+:root,
+[data-fontsize="medium"] {
+  --chat-font-size: 14.5px;
+  --code-font-size: 12.75px;
+}
+[data-fontsize="small"] {
+  --chat-font-size: 13.25px;
+  --code-font-size: 12px;
+}
+[data-fontsize="large"] {
+  --chat-font-size: 16px;
+  --code-font-size: 13.75px;
+}
+
+/* Density Scales */
+:root,
+[data-density="comfortable"] {
+  --msg-gap: 1.35rem;
+  --row-py: 0.42rem;
+}
+[data-density="compact"] {
+  --msg-gap: 0.85rem;
+  --row-py: 0.28rem;
+}
+[data-density="spacious"] {
+  --msg-gap: 1.9rem;
+  --row-py: 0.58rem;
+}
+
+/* Disable transitions/animations when requested */
+[data-animations="off"] *,
+[data-animations="off"] *::before,
+[data-animations="off"] *::after {
+  animation-duration: 0ms !important;
+  transition-duration: 0ms !important;
 }
 
 * {
@@ -22,14 +193,168 @@ body {
   margin: 0;
   background: var(--bg-canvas);
   color: var(--fg-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
   overscroll-behavior-y: none;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--font-geist-mono), "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* Thin restrained scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
 }
 
 .safe-bottom {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
-
 .safe-top {
-  padding-top: max(0.5rem, env(safe-area-inset-top));
+  padding-top: max(0.35rem, env(safe-area-inset-top));
+}
+
+@keyframes msgEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-msg {
+  animation: msgEnter 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Markdown & highlight.js restrained token theme */
+.lokos-prose {
+  font-size: var(--chat-font-size);
+  line-height: 1.68;
+  color: var(--fg-primary);
+}
+.lokos-prose p {
+  margin: 0 0 0.78em 0;
+}
+.lokos-prose p:last-child {
+  margin-bottom: 0;
+}
+.lokos-prose h1,
+.lokos-prose h2,
+.lokos-prose h3,
+.lokos-prose h4 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin: 1.25em 0 0.45em 0;
+  line-height: 1.32;
+}
+.lokos-prose h1 {
+  font-size: 1.32em;
+}
+.lokos-prose h2 {
+  font-size: 1.16em;
+}
+.lokos-prose h3 {
+  font-size: 1.04em;
+}
+.lokos-prose ul,
+.lokos-prose ol {
+  margin: 0.45em 0 0.85em 0;
+  padding-left: 1.45em;
+}
+.lokos-prose ul {
+  list-style-type: disc;
+}
+.lokos-prose ol {
+  list-style-type: decimal;
+}
+.lokos-prose li {
+  margin: 0.24em 0;
+}
+.lokos-prose blockquote {
+  margin: 0.75em 0;
+  padding: 0.2em 0 0.2em 0.9em;
+  border-left: 2px solid var(--border-strong);
+  color: var(--fg-secondary);
+}
+.lokos-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.lokos-prose hr {
+  border: 0;
+  border-top: 1px solid var(--border-hairline);
+  margin: 1.1em 0;
+}
+.lokos-prose :not(pre) > code {
+  font-size: 0.87em;
+  padding: 0.14em 0.4em;
+  border-radius: 5px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  color: var(--fg-primary);
+}
+.lokos-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92em;
+  margin: 0.85em 0;
+}
+.lokos-prose th,
+.lokos-prose td {
+  border: 1px solid var(--border-subtle);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+.lokos-prose th {
+  background: var(--bg-surface);
+  font-weight: 600;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in,
+.hljs-type {
+  color: var(--hl-keyword);
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+  color: var(--hl-string);
+}
+.hljs-number,
+.hljs-literal,
+.hljs-symbol {
+  color: var(--hl-number);
+}
+.hljs-title,
+.hljs-function,
+.hljs-section {
+  color: var(--hl-func);
+}
+.hljs-comment,
+.hljs-quote,
+.hljs-meta {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-property {
+  color: var(--hl-attr);
 }

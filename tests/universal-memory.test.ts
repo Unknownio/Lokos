@@ -415,6 +415,43 @@ describe('Automatic Background Cross-Model Memory & Mid-Turn <memory_check> Cont
     const sysPrompt = JSON.stringify(chatPayload.messages[0])
     expect(sysPrompt).not.toContain('newyear')
     expect(sysPrompt).not.toContain('Continue working until the user')
+    expect(sysPrompt).toContain('Pong!')
+
+    // 5. Pinned Agent tool-instruction memories ("expects_action_not_narration") are NEVER injected into normal AI Chat,
+    // and typing "ping" inside an existing thread with an old polluted assistant reply still sends a clean standalone ping!
+    memory.create({
+      key: 'expects_action_not_narration',
+      content:
+        'User expects the assistant to invoke tools, read/edit files, and produce output rather than stopping at planning.',
+      category: 'instruction',
+      source: 'agent',
+      pinned: true,
+      enabled: true
+    })
+    const normalChatCtx = memory.buildMemoryContextForPrompt('How do I make healthy pancakes?', 14, true, 'chat')
+    expect(normalChatCtx.block).not.toContain('invoke tools')
+
+    db.prepare(
+      `INSERT INTO messages (id, conversation_id, seq, role, content, status, params, created_at)
+       VALUES ('polluted_old_turn', ?, 99, 'assistant', 'Okay, let us start with C:\\Users\\Luni\\Downloads\\newyear\\index.html', 'complete', '{}', ?)`
+    ).run(conv.id, Date.now())
+
+    localPayloads.length = 0
+    await conversations.send(
+      {
+        requestId: 'turn_ping_existing_thread_2',
+        conversationId: conv.id,
+        configId: localProv.id,
+        modelId: 'qwen-local-7b',
+        content: 'ping',
+        attachments: []
+      },
+      () => {}
+    )
+    const secondPingWire = JSON.stringify(localPayloads[0].messages)
+    expect(secondPingWire).not.toContain('newyear')
+    expect(secondPingWire).not.toContain('invoke tools')
+    expect(secondPingWire).toContain('Pong!')
 
     db.close()
   })

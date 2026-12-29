@@ -8,7 +8,7 @@ export const runtime = 'nodejs'
 
 const body = z.object({
   currentPassword: z.string().min(1).max(200),
-  newPassword: z.string().min(12).max(200),
+  newPassword: z.string().min(8).max(200),
   kdfSalt: z.string().min(16).max(64),
   kdfIterations: z.number().int().min(100_000).max(5_000_000),
   keyCheck: z.string().min(10).max(500),

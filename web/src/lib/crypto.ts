@@ -93,6 +93,14 @@ export function hashAccountCode(code: string): string {
   return createHash('sha256').update(normalizeAccountCode(code)).digest('hex')
 }
 
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase()
+}
+
+export function hashEmail(email: string): string {
+  return createHash('sha256').update(normalizeEmail(email)).digest('hex')
+}
+
 export function newOpaqueToken(): string {
   return randomBytes(32).toString('base64url')
 }

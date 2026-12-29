@@ -7,14 +7,40 @@ import {
   makeKeyCheck
 } from './client-crypto'
 
-export type VaultKind = 'conversation' | 'message' | 'document' | 'memory' | 'settings'
+export type VaultKind =
+  | 'conversation'
+  | 'message'
+  | 'document'
+  | 'memory'
+  | 'settings'
+  | 'folder'
+  | 'prompt'
+
+export interface FolderItem {
+  id: string
+  name: string
+  color?: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface PromptPresetItem {
+  id: string
+  title: string
+  content: string
+  createdAt: number
+  updatedAt: number
+}
 
 export interface ConversationItem {
   id: string
   title: string
+  folderId?: string | null
+  systemPrompt?: string
   providerId: string | null
   modelId: string | null
   pinned?: boolean
+  ephemeral?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -35,13 +61,20 @@ export interface MessageItem {
   attachments?: AttachmentItem[]
   providerId?: string | null
   providerName?: string | null
+  providerKind?: string | null
   modelId?: string | null
   inputTokens?: number | null
   outputTokens?: number | null
   estimatedCostUsd?: number | null
   latencyMs?: number | null
   firstTokenMs?: number | null
+  contextWindow?: number | null
+  temperature?: number | null
+  streamed?: boolean
   usedMcpSearch?: boolean
+  requestId?: string | null
+  feedback?: 'up' | 'down' | null
+  ephemeral?: boolean
   createdAt: number
 }
 
@@ -65,29 +98,178 @@ export interface MemoryItem {
   updatedAt: number
 }
 
+export type ThemeMode = 'dark' | 'light' | 'system'
+export type UiLanguage = 'en' | 'es' | 'de' | 'fr' | 'ja'
+export type FontSizeScale = 'small' | 'medium' | 'large'
+export type UiDensity = 'compact' | 'comfortable' | 'spacious'
+export type DefaultLanding = 'new-chat' | 'last-chat' | 'documents'
+export type AccentColorId = 'blue' | 'indigo' | 'emerald' | 'violet' | 'amber' | 'rose'
+export type SidebarBehavior = 'expanded' | 'collapsed' | 'auto'
+export type ChatWidthMode = 'narrow' | 'standard' | 'wide' | 'full'
+export type CornerRadiusMode = 'sharp' | 'medium' | 'soft'
+
 export interface CloudSettings {
   id: 'settings_singleton'
+  /* General */
+  theme: ThemeMode
+  language: UiLanguage
+  fontSize: FontSizeScale
+  density: UiDensity
+  enterToSend: boolean
+  defaultLanding: DefaultLanding
+
+  /* Models & Providers */
   defaultProviderId: string | null
   defaultModelId: string | null
-  /** OpenRouter defaults to free ($0) models only, matching desktop Lokos */
   openRouterFreeOnly: boolean
+  favoriteModels: string[]
+  recentModels: string[]
+
+  /* Chat Preferences */
+  defaultSystemPrompt: string
+  temperature: number
+  maxOutputTokens: number
+  streamResponses: boolean
+  autoSaveConversations: boolean
+  renderMarkdown: boolean
+  renderLatex: boolean
+  wrapCodeLines: boolean
   memoryEnabled: boolean
   mcpSearchEnabled: boolean
   mcpSearchUrl: string
   autoSpeak: boolean
   ttsRate: number
+
+  /* Appearance */
+  accentColor: AccentColorId
+  sidebarBehavior: SidebarBehavior
+  sidebarWidth: number
+  chatWidth: ChatWidthMode
+  roundedCorners: CornerRadiusMode
+  animationsEnabled: boolean
+  /** Visibility toggle — telemetry is ALWAYS collected & mounted internally */
+  nerdMode: boolean
+
+  /* Advanced */
+  debugMode: boolean
+  clientLogging: boolean
+  perfMonitoring: boolean
 }
 
 export const DEFAULT_CLOUD_SETTINGS: CloudSettings = {
   id: 'settings_singleton',
+  theme: 'dark',
+  language: 'en',
+  fontSize: 'medium',
+  density: 'comfortable',
+  enterToSend: true,
+  defaultLanding: 'new-chat',
+
   defaultProviderId: null,
   defaultModelId: null,
   openRouterFreeOnly: true,
+  favoriteModels: [],
+  recentModels: [],
+
+  defaultSystemPrompt: '',
+  temperature: 0.7,
+  maxOutputTokens: 4096,
+  streamResponses: true,
+  autoSaveConversations: true,
+  renderMarkdown: true,
+  renderLatex: true,
+  wrapCodeLines: false,
   memoryEnabled: true,
   mcpSearchEnabled: true,
   mcpSearchUrl: 'https://search.parallel.ai/mcp',
   autoSpeak: false,
-  ttsRate: 1.0
+  ttsRate: 1.0,
+
+  accentColor: 'blue',
+  sidebarBehavior: 'expanded',
+  sidebarWidth: 268,
+  chatWidth: 'standard',
+  roundedCorners: 'medium',
+  animationsEnabled: true,
+  nerdMode: true,
+
+  debugMode: false,
+  clientLogging: true,
+  perfMonitoring: true
+}
+
+export const BUILTIN_PROMPT_PRESETS: PromptPresetItem[] = [
+  {
+    id: 'preset_default',
+    title: 'Balanced Assistant',
+    content: '',
+    createdAt: 0,
+    updatedAt: 0
+  },
+  {
+    id: 'preset_engineer',
+    title: 'Principal Engineer',
+    content:
+      'You are a Principal Software Engineer. Write clean, production-grade, well-typed code. Lead with concrete solutions, flag edge cases and security pitfalls concisely, and avoid filler.',
+    createdAt: 0,
+    updatedAt: 0
+  },
+  {
+    id: 'preset_concise',
+    title: 'Direct & Minimal',
+    content:
+      'Answer with maximum signal and minimal prose. Use short paragraphs or tight bullet points, omit pleasantries, and go straight to the answer.',
+    createdAt: 0,
+    updatedAt: 0
+  },
+  {
+    id: 'preset_research',
+    title: 'Deep Research Analyst',
+    content:
+      'Provide rigorous, structured analysis. Distinguish verified facts from assumptions, cite tradeoffs clearly, and organize complex comparisons with markdown tables when helpful.',
+    createdAt: 0,
+    updatedAt: 0
+  }
+]
+
+const LOCAL_PREFS_KEY = 'lokos_ui_prefs_v1'
+
+export function loadInstantLocalPrefs(): Partial<CloudSettings> {
+  if (typeof window === 'undefined') return {}
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PREFS_KEY)
+    if (!raw) return {}
+    return JSON.parse(raw) as Partial<CloudSettings>
+  } catch {
+    return {}
+  }
+}
+
+export function saveInstantLocalPrefs(settings: CloudSettings): void {
+  if (typeof window === 'undefined') return
+  try {
+    const subset: Partial<CloudSettings> = {
+      theme: settings.theme,
+      language: settings.language,
+      fontSize: settings.fontSize,
+      density: settings.density,
+      enterToSend: settings.enterToSend,
+      defaultLanding: settings.defaultLanding,
+      accentColor: settings.accentColor,
+      sidebarBehavior: settings.sidebarBehavior,
+      sidebarWidth: settings.sidebarWidth,
+      chatWidth: settings.chatWidth,
+      roundedCorners: settings.roundedCorners,
+      animationsEnabled: settings.animationsEnabled,
+      nerdMode: settings.nerdMode,
+      debugMode: settings.debugMode,
+      clientLogging: settings.clientLogging,
+      perfMonitoring: settings.perfMonitoring
+    }
+    window.localStorage.setItem(LOCAL_PREFS_KEY, JSON.stringify(subset))
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 interface StoredRecord {
@@ -207,25 +389,39 @@ export class ClientVault {
   }
 
   getSettings(): CloudSettings {
+    const localPrefs = loadInstantLocalPrefs()
     const found = this.list<CloudSettings>('settings')[0]
-    return found ? { ...DEFAULT_CLOUD_SETTINGS, ...found } : { ...DEFAULT_CLOUD_SETTINGS }
+    return {
+      ...DEFAULT_CLOUD_SETTINGS,
+      ...localPrefs,
+      ...(found ?? {})
+    }
   }
 
-  async put<T extends { id: string }>(kind: VaultKind, item: T): Promise<void> {
+  async put<T extends { id: string }>(
+    kind: VaultKind,
+    item: T,
+    opts?: { ephemeralOnly?: boolean }
+  ): Promise<void> {
     const rec: StoredRecord = {
       id: item.id,
       kind,
       payload: item,
       updatedAt: Date.now(),
-      dirty: true,
+      dirty: !opts?.ephemeralOnly,
       deleted: false
     }
     this.mem.set(rec.id, rec)
+    if (opts?.ephemeralOnly) return
     await idbPutRecord(rec)
     void this.pushOne(rec)
   }
 
-  async remove(id: string, kind: VaultKind): Promise<void> {
+  async remove(id: string, kind: VaultKind, opts?: { ephemeralOnly?: boolean }): Promise<void> {
+    if (opts?.ephemeralOnly) {
+      this.mem.delete(id)
+      return
+    }
     const rec: StoredRecord = {
       id,
       kind,
@@ -305,7 +501,6 @@ export class ClientVault {
     for (const b of data.blobs) {
       if (b.updatedAt > maxSeen) maxSeen = b.updatedAt
       const local = this.mem.get(b.id)
-      // Last-write-wins by updatedAt
       if (local && local.dirty && local.updatedAt > b.updatedAt) continue
 
       if (b.deleted) {
