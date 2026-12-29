@@ -2,6 +2,8 @@
 
 **A local-first, privacy-hardened universal AI desktop assistant & developer workspace.**
 
+[![Download ZIP](https://img.shields.io/badge/Download-Repository%20ZIP-blue?style=for-the-badge&logo=github)](https://github.com/Unknownio/Lokos/archive/refs/heads/main.zip)
+
 Lokos brings **local inference runtimes** (Ollama, LM Studio, custom OpenAI-compatible servers) and **cloud frontier models** (OpenAI, Google Gemini, Anthropic Claude, OpenRouter) together inside a fast, minimalist desktop application built with **Electron, React, TypeScript, and SQLite**.
 
 Switch models mid-conversation, compare up to 6 models side by side, route prompts automatically by task & cost, collaborate with voice-enabled coding and desktop agents that watch your screen, and share automatic background memory across every model — while keeping all conversations, memories, and encrypted API keys stored locally on your machine.
